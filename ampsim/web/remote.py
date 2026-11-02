@@ -299,7 +299,7 @@ class Remote(QObject):
             win.pad_view.user_preset = ""
             if inst.pack_missing(nome):
                 self.tell(msg, "Este piano ainda não foi baixado: toca o Piano de Cauda até baixar no PC "
-                               "(menu ☰ → Timbres adicionais)")
+                               "(menu Ferramentas → Downloads)")
         elif c == "timbre_l2":
             # liga/desliga a L2 como o interruptor da L2 no PC (o timbre dela fica guardado)
             on = msg.get("on")

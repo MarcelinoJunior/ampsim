@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from .audio.sampler import REC_PREFIX
 from .audio.vst import clean_chain
 from .dsp import layout as Ly
+from .dsp.channeleq import DEFAULT_CH_EQ, clean_ch_eq
 from .dsp.padeq import DEFAULT_PAD_EQ, VOICINGS, clean_pad_eq
 from .dsp.worship import DRUM_TYPE_NAMES
 from .midi_map import ControlMap, cc_press, clean_ctl_map, valid_key
@@ -324,8 +325,14 @@ def chord_root(notes):
 PITCH_FUNCS = ("Pitch (tom)", "Rotação (velocidade)", "Delay (tempo)")
 DEFAULT_FX = dict(drive_on=False, drive=30, rot_on=False, rot_fast=False, rot_mix=100, delay_on=False,
                   delay_ms=380, delay_div=0, delay_fb=30, delay_mix=25, delay_ping=True,
+                  # Tom (Hz) do drive (12000 = aberto, sem filtro) e das repetições do delay (dsp/keysfx.py)
+                  drive_tone=12000, delay_tone=4500,
                   # velocidade da rotação: Hz de cada modo, ou voltas por tempo quando segue o BPM
                   rot_sync=False, rot_slow_hz=0.8, rot_fast_hz=6.8, rot_slow_mult=0.5, rot_fast_mult=4.0)
+# caráter do reverb das teclas (FluidSynth, só as camadas): tamanho, abafar e largura 0-100. Os padrões são
+# os do FluidSynth (o som da 1.5.0). Vão com o timbre: timbre pronto, preset, cena ou música sem a chave
+# voltam a estes valores (Instruments.set_ready / load_state).
+REVERB_DEFAULTS = dict(rv_size=50, rv_damp=20, rv_width=80)
 DELAY_DIVS = ("ms (livre)", "1/4", "1/8", "1/8 pontuada", "1/16", "1/8 tercina")
 DEFAULT_BUTTON_FUNCS = ["Timbre anterior", "Próximo timbre", "Parar pad contínuo", "Tap tempo (BPM)",
                         "Preset de pads anterior", "Próximo preset de pads", "Liga/desliga camada 2",
@@ -457,6 +464,8 @@ class Instruments:
                          vol1=100, vol2=80, layer2_on=True, oct2=0)
         self.ready = "Pad Celestial (Shimmer)"
         self.pad_preset = DEFAULT_PAD_PRESET
+        self.layer_eq = [dict(DEFAULT_CH_EQ) for _ in range(MAX_LAYERS)]    # EQ de cada camada (aba Equalizador)
+        self.master_eq = dict(DEFAULT_CH_EQ)  # EQ do Master: é da saída, fica só na sessão (como a FX do Master)
         self.pad_sounds = list(PAD_PRESETS[DEFAULT_PAD_PRESET])
         self.pad_keys = list(DEFAULT_PAD_KEYS)
         self.cont_sound = "Pad Halo"
@@ -466,7 +475,10 @@ class Instruments:
         self._beat_ref = time.monotonic()    # grade das batidas (recomeça no tap tempo)
         self.levels = dict(keys=80, drums=85, pad=70, reverb=110, chorus=40, shimmer=65,
                            drumverb=35, bright=64, release=64, attack=0, touch=100,
-                           comp=0)                  # compressor da saída 0-100 (0 = desligado)
+                           comp=0,                  # compressor da saída 0-100 (0 = desligado)
+                           # caráter do reverb das teclas (FluidSynth, só as camadas): tamanho, abafar e
+                           # largura 0-100 (os padrões são os do FluidSynth: o som de antes não muda)
+                           **REVERB_DEFAULTS)
         self.mapping = dict(pads=[list(p) for p in DEFAULT_PADS],
                             pads_b=[list(p) for p in DEFAULT_PADS_B],
                             knobs=[None] * KNOB_COUNT, buttons=[None] * len(BUTTONS))
@@ -510,6 +522,7 @@ class Instruments:
         self._last_cc = None                 # (canal, nº, valor, instante): filtra a cópia em outro canal
         self.learn_steps = []
         self._learned = set()
+        self._learn_key_check = None         # assistente: nota que parece tecla, esperando confirmação
         # ganchos da interface (chamados de qualquer thread; a UI os liga a sinais Qt)
         self.on_pad = lambda i, vel: None    # i >= 8: banco B
         self.on_key = lambda note, on: None
@@ -538,6 +551,8 @@ class Instruments:
         self.extra_layers.append(dict(sound=sound, vol=90, oct=0, on=True, zone="all"))
         n = self.layer_count()
         self.layer_fx[n - 1] = dict(DEFAULT_FX)
+        self.layer_eq[n - 1] = dict(DEFAULT_CH_EQ)
+        self.apply_channel_eq()
         chain = self.layer_chain(n)
         if chain is not None:
             chain.clear()                    # camada nova começa sem plugins
@@ -556,6 +571,9 @@ class Instruments:
         del self.extra_layers[i]
         del self.layer_fx[n - 1]
         self.layer_fx.append(dict(DEFAULT_FX))
+        del self.layer_eq[n - 1]
+        self.layer_eq.append(dict(DEFAULT_CH_EQ))
+        self.apply_channel_eq()
         chains = getattr(self.engine, "layer_chains", None)
         if chains:                           # os plugins da camada vão embora; os das seguintes andam junto
             gone = chains[n - 1]
@@ -742,6 +760,30 @@ class Instruments:
                 self.sf.cc(ch, 74, self.levels["bright"])
                 self.sf.cc(ch, 72, self.levels["release"])
                 self.sf.cc(ch, 73, self.levels["attack"])
+        self.apply_reverb()
+
+    def apply_reverb(self):
+        """Tamanho, abafamento e largura do reverb das teclas (grupos de efeito das camadas 1-4 no
+        FluidSynth; o pad contínuo e os pads de bateria têm o reverb deles)."""
+        if self.sf:
+            lv = self.levels
+            self.sf.set_reverb(sorted({c % 8 for c in CH_LAYERS}), lv["rv_size"] / 100.0, lv["rv_damp"] / 100.0,
+                               lv["rv_width"] / 100.0)
+
+    def set_reverb_char(self, **values):
+        """Muda o caráter do reverb das teclas (rv_size, rv_damp, rv_width: 0-100)."""
+        for k, v in values.items():
+            if k in REVERB_DEFAULTS and isinstance(v, (int, float)) and not isinstance(v, bool) and v == v:
+                self.levels[k] = int(max(0, min(100, round(v))))
+        self.apply_reverb()
+
+    def _reverb_from(self, src):
+        """Caráter do reverb vindo de um timbre/preset/cena: o que faltar volta ao padrão (o som de antes)."""
+        src = src if isinstance(src, dict) else {}
+        for k, d in REVERB_DEFAULTS.items():
+            v = src.get(k, d)
+            ok = isinstance(v, (int, float)) and not isinstance(v, bool) and v == v
+            self.levels[k] = int(max(0, min(100, round(v)))) if ok else d
 
     def _assign_pad_channels(self):
         """Um canal MIDI por programa (kit/timbre) usado nos pads."""
@@ -766,7 +808,10 @@ class Instruments:
         fx = READY[name].get("fx", {})
         self.levels.update(reverb=fx.get("reverb", 45), chorus=fx.get("chorus", 15),
                            shimmer=fx.get("shimmer", 0), attack=fx.get("attack", 0))
+        self._reverb_from(fx)                # tamanho/abafar/largura do timbre (ou o padrão)
         self.layer_fx = [dict(DEFAULT_FX) for _ in range(MAX_LAYERS)]
+        self.layer_eq = [dict(DEFAULT_CH_EQ) for _ in range(MAX_LAYERS)]    # o EQ da camada também
+        self.apply_channel_eq()
         self.clear_layer_chains()            # plugins da camada fazem parte do timbre (os do Master ficam)
         for i, d in enumerate((fx, READY[name].get("fx2", {}))):       # efeitos da camada 1 e 2
             self.layer_fx[i].update({k: v for k, v in d.items() if k in DEFAULT_FX})
@@ -792,6 +837,25 @@ class Instruments:
         eq = getattr(self.engine, "pad_eq", None)
         if eq is not None:
             eq.configure(self.pad_eq)
+
+    def set_channel_eq(self, target, **values):
+        """Muda o EQ de pista (aba Equalizador): target = 0-3 (camada) ou "master"."""
+        d = self.master_eq if target == "master" else self.layer_eq[target]
+        d.update(clean_ch_eq(dict(d, **values)))
+        self.apply_channel_eq()
+
+    def reset_channel_eq(self, target):
+        d = self.master_eq if target == "master" else self.layer_eq[target]
+        d.clear()
+        d.update(DEFAULT_CH_EQ)
+        self.apply_channel_eq()
+
+    def apply_channel_eq(self):
+        layer = getattr(self.engine, "layer_eq", None)
+        if layer is not None:
+            for eq, v in zip(layer, self.layer_eq):
+                eq.configure(v)
+            self.engine.master_eq.configure(self.master_eq)
 
     def apply_fx(self):
         rot = 4.0 ** self.bend if self.pitch_func == PITCH_FUNCS[1] else 1.0
@@ -1484,15 +1548,15 @@ class Instruments:
                 off = "" if self.ctl.active(tid, e) else " (plugin ausente: inativo)"
                 return f"{head} → {e.get('label') or tid}{off}"
         if kind == "note":
+            for i, b in enumerate(m["buttons"]):         # na mesma ordem de handle_midi: o botão vem antes
+                if b == key:
+                    return f"{head} → botão {BUTTONS[i]} ({self.button_funcs[i]})"
             if val == 0:
                 return f"{head} (soltou)"
             for bank, name in ((0, "pads"), (1, "pads_b")):
                 for i, pad in enumerate(m[name]):
                     if pad == [ch, num]:
                         return f"{head} → pad {i + 1} do banco {'AB'[bank]}"
-            for i, b in enumerate(m["buttons"]):
-                if b == key:
-                    return f"{head} → botão {BUTTONS[i]}"
             return f"{head} → tecla {note_name(num)}"
         for i, k in enumerate(m["knobs"]):
             if k == [ch, num]:
@@ -1514,6 +1578,7 @@ class Instruments:
             if kind in what:
                 steps += [(kind, i) for i in range(count)]
         self._learned = set()
+        self._learn_key_check = None
         self.learn_steps = steps
         self.on_learn()
 
@@ -1521,13 +1586,28 @@ class Instruments:
         if self.learn_steps:
             kind = self.learn_steps[0][0]
             self.learn_steps.pop(0)
+            self._learn_key_check = None
             if kind == "pads_b" and self.learn_steps and self.learn_steps[0][0] != "pads_b":
                 self.screen_bank = 0
             self.on_learn()
 
     def stop_learning(self):
         self.learn_steps = []
+        self._learn_key_check = None
         self.screen_bank = 0
+        self.on_learn()
+
+    def reset_midi_map(self):
+        """Apaga o mapeamento do controlador atual (botão Resetar da aba MIDI): volta ao de fábrica dele,
+        para mapear tudo de novo. As funções escolhidas (knob_funcs/button_funcs) e os outros controladores
+        não mudam."""
+        self.learn_steps = []
+        self._learn_key_check = None
+        self.screen_bank = 0
+        self.mapping = self.default_mapping(self.midi_device)
+        self.free_map = {}
+        self.ctl_map = {}
+        self.button_latch = [False] * len(BUTTONS)
         self.on_learn()
 
     def learning_prompt(self):
@@ -1541,6 +1621,10 @@ class Instruments:
             return f"{pre}toque o PAD {i + 1} (banco B)"
         if kind == "knobs":
             return f"Gire o KNOB {i + 1} no controlador"
+        k = self._learn_key_check
+        if k is not None:
+            return (f"{note_name(k[2])} parece uma tecla. Aperte o botão {BUTTONS[i]} "
+                    "(ou a mesma de novo para usar mesmo assim)")
         return f"Aperte o botão {BUTTONS[i]} no controlador"
 
     def _learn(self, kind, ch, d1, d2):
@@ -1562,6 +1646,13 @@ class Instruments:
         elif step == "knobs" and key[0] == "cc":
             self.mapping["knobs"][i] = [ch, d1]
         elif step == "buttons" and (key[0] in ("note", "pc") or d2 > 0):
+            # uma tecla apertada sem querer viraria o botão, e a tecla pararia de tocar (ela passaria a trocar
+            # o timbre, por exemplo). Tecla sente a força; botão manda sempre 127. Nota mais fraca: só vale se
+            # vier de novo (um botão que manda nota com outra força também funciona, com dois toques).
+            if key[0] == "note" and d2 < 127 and self._learn_key_check != key:
+                self._learn_key_check = key
+                self.on_learn()
+                return
             self.mapping["buttons"][i] = list(key)
             self.button_latch[i] = False         # controle novo: momentâneo (o botão direito troca)
         elif step == "pads_b" and key[0] == "cc":
@@ -1569,6 +1660,7 @@ class Instruments:
         else:
             return
         self._learned.add(seen)
+        self._learn_key_check = None
         self.learn_steps.pop(0)
         if step == "pads":
             self.pad_hit(i, d2)
@@ -1591,6 +1683,7 @@ class Instruments:
                     layer_fx=[dict(f) for f in self.layer_fx], fx_layer=self.fx_layer,
                     extra_layers=[dict(x) for x in self.extra_layers],
                     pad_eq=dict(self.pad_eq), pitch_func=self.pitch_func,
+                    layer_eq=[dict(e) for e in self.layer_eq], master_eq=dict(self.master_eq),
                     metronome=dict(volume=self.engine.metronome.volume, beats=self.engine.metronome.beats),
                     pad_follow=self.pad_follow,
                     midi_device=self.midi_device, device_maps=self._device_maps_state(),
@@ -1628,6 +1721,14 @@ class Instruments:
             self.fx_layer = max(0, min(st["fx_layer"], self.layer_count() - 1))
         if isinstance(st.get("pad_eq"), dict):
             self.pad_eq.update(clean_pad_eq(st["pad_eq"]))
+        src = st.get("layer_eq")
+        if isinstance(src, list):
+            self.layer_eq = [clean_ch_eq(src[k] if k < len(src) else None) for k in range(MAX_LAYERS)]
+        elif "keys" in st:                   # preset/cena/música sem o EQ de camada: camadas sem EQ
+            self.layer_eq = [dict(DEFAULT_CH_EQ) for _ in range(MAX_LAYERS)]
+        if isinstance(st.get("master_eq"), dict):
+            self.master_eq = clean_ch_eq(st["master_eq"])
+        self.apply_channel_eq()
         if st.get("pad_follow") in PAD_FOLLOW:
             self.pad_follow = st["pad_follow"]
         met = st.get("metronome")
@@ -1653,6 +1754,8 @@ class Instruments:
         if st.get("cont_sound") in CONT_PAD_SOUNDS:
             self.cont_sound = st["cont_sound"]
         self.levels.update({k: v for k, v in st.get("levels", {}).items() if k in self.levels})
+        if isinstance(st.get("levels"), dict):
+            self._reverb_from(st["levels"])  # preset/cena/música da 1.5.0 (sem a chave): o reverb de antes
         if isinstance(st.get("mapping"), dict):      # item estragado é descartado (não derruba a abertura)
             self.mapping = clean_mapping(st["mapping"], self.mapping)
         # sessões com o padrão antigo dos pads (fileiras invertidas no SMK-25): corrige sozinho

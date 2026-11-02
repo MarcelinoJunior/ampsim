@@ -9,6 +9,17 @@ os.environ["AMPSIM_NO_UPDATE"] = "1"
 
 
 @pytest.fixture(autouse=True)
+def _no_real_midi(monkeypatch):
+    """Nenhum teste enxerga o teclado MIDI de verdade: a janela de teste conecta sozinha no teclado que
+    houver (como o AmpSim de verdade) e o Windows deixa um programa só usar cada entrada MIDI, então ela
+    tiraria o teclado do AmpSim que o usuário está tocando. Quem testa MIDI troca a lista de novo."""
+    monkeypatch.setattr("ampsim.midi.winmm.list_inputs", lambda: [])
+    # nem as saídas de áudio do Windows: uma placa ligada/desligada durante a bateria fazia a janela de
+    # teste perguntar "usar esta saída?" e a bateria parava esperando a resposta
+    monkeypatch.setattr("ampsim.audio.hotplug.audio_outputs", lambda: [])
+
+
+@pytest.fixture(autouse=True)
 def _free_closed_windows():
     """Depois de cada teste: apaga de verdade as janelas fechadas com deleteLater() (fora de um laço de
     eventos o Qt só as apaga quando os eventos adiados são entregues) e recolhe os ciclos. Sem isto cada

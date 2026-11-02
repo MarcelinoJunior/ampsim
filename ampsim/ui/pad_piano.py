@@ -407,6 +407,10 @@ class PadPianoView(QWidget):
         self.bpm.changed.connect(lambda v: None if self._updating else self.inst.set_bpm(v))
         bpm_box.addWidget(self.bpm)
         acts.addLayout(bpm_box)
+        # botão direito no BPM: mapear um knob/fader do controlador (60 a 180 BPM)
+        self.bpm.setToolTip(self.bpm.toolTip() + "\nBotão direito: mapear num knob do controlador (60 a 180)")
+        self.bpm.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.bpm.customContextMenuRequested.connect(lambda *_: self._bpm_menu())
         self.action_buttons = {}
         for func, text, ic, tip in (
                 ("Tap tempo (BPM)", "TAP", "tap", "Clique no ritmo (3-4 vezes) para acertar o BPM"),
@@ -414,8 +418,9 @@ class PadPianoView(QWidget):
                 ("Oitava −", "OIT −", "down", "Uma oitava abaixo"),
                 ("Oitava +", "OIT +", "up", "Uma oitava acima"),
                 ("Pânico (soltar notas)", "PARAR", "stop", "Solta todas as notas e para o pad contínuo"),
-                ("Metrônomo liga/desliga", "CLICK", "tap",
-                 "Metrônomo no BPM (Ctrl+M). Botão direito: volume, compasso e saída do click")):
+                ("Metrônomo liga/desliga", "CLICK", "play",
+                 "Metrônomo: ▶ toca no BPM, ■ para (Ctrl+M).\n"
+                 "Botão direito: mapear, volume, compasso e saída do click")):
             b = QToolButton()
             b.setText(text)
             b.setObjectName("action")
@@ -480,27 +485,10 @@ class PadPianoView(QWidget):
         lay = QVBoxLayout(card)
         lay.setContentsMargins(10, 6, 10, 8)
         lay.setSpacing(5)
+        # o título vai para a barra da subjanela (docks.py); parar = clicar de novo no tom que está tocando
         head = QHBoxLayout()
         self.cont_title = _label("Pad contínuo", "section")
         head.addWidget(self.cont_title, 1)
-        eq = QPushButton()
-        eq.setIcon(icon("eq", C["text"], 15))
-        eq.setFixedSize(30, 26)
-        eq.setToolTip("EQ e ambiente do pad contínuo")
-        eq.setFocusPolicy(Qt.NoFocus)
-        eq.clicked.connect(self.open_pad_eq)
-        self.cont_eq_btn = eq
-        head.addWidget(eq)
-        self.stop_btn = QPushButton(" Parar")
-        self.stop_btn.setIcon(icon("stop", "#ffffff", 13))
-        self.stop_btn.setFocusPolicy(Qt.NoFocus)
-        self.stop_btn.setFixedHeight(26)
-        self.stop_btn.setToolTip("Para o pad contínuo (com fade)")
-        self.stop_btn.setStyleSheet("QPushButton { background: #c62a3a; border: 1px solid #ff5466; color: white;"
-                                    " font-weight: 700; border-radius: 7px; padding: 2px 10px; }"
-                                    "QPushButton:hover { background: #dd3446; }")
-        self.stop_btn.clicked.connect(lambda *_: self.inst.stop_cont_pad())
-        head.insertWidget(1, self.stop_btn)
         lay.addLayout(head)
         # os 12 tons como um teclado: naturais embaixo, sustenidos/bemóis em cima, entre eles
         grid = QGridLayout()
@@ -529,6 +517,18 @@ class PadPianoView(QWidget):
                 grid.addWidget(b, 0, 2 * natural_index - 1, 1, 2, Qt.AlignHCenter)
             else:
                 grid.addWidget(b, 1, 2 * natural_index, 1, 2, Qt.AlignHCenter)
+        # ajustes (EQ e ambiente) dentro da caixa: no vão entre D# e F#, onde não há tecla preta (ao lado dos
+        # timbres a caixa ficava larga demais para uma tela de 1366 px)
+        eq = QPushButton()
+        eq.setObjectName("chip")
+        eq.setIcon(icon("eq", C["text"], 16))
+        eq.setIconSize(QSize(16, 16))
+        eq.setFixedSize(40, 34)
+        eq.setFocusPolicy(Qt.NoFocus)
+        eq.setToolTip("Ajustes do pad contínuo: EQ e ambiente")
+        eq.clicked.connect(self.open_pad_eq)
+        self.cont_eq_btn = eq
+        grid.addWidget(eq, 0, 5, 1, 2, Qt.AlignHCenter)
         lay.addLayout(grid)
         # timbre do pad contínuo: um botão por timbre (o mesmo das telas Pads e do botão direito)
         sounds = QGridLayout()
@@ -711,7 +711,7 @@ class PadPianoView(QWidget):
         self.fx_line = FxLine(lambda: self.inst.layer_chain(self.layer),
                               lambda: self.win.open_fx("layer", self.layer), "Plugins")
         self.fx_line.setToolTip("Plugins VST3 de efeito só desta camada (reverb, delay, EQ…), em série.\n"
-                                "Plugins grátis: menu ☰ → Downloads: timbres e plugins")
+                                "Plugins grátis: menu Ferramentas → Downloads: timbres e plugins")
         fx.addWidget(self.fx_line, 4, 0, 1, 3)
         fx.addWidget(QLabel("Toque"), 5, 1)
         self.touch = QSlider(Qt.Horizontal)
@@ -779,6 +779,20 @@ class PadPianoView(QWidget):
             return
         self.inst.do_button(func)
         self.refresh()
+
+    def _bpm_menu(self):
+        self.bpm_menu().exec(self.bpm.cursor().pos())
+
+    def bpm_menu(self):
+        """Botão direito no BPM: o mesmo menu dos outros controles mapeáveis (função "BPM" do knob)."""
+        from .midi_learn import key_text
+        cur = self.inst.free_map.get("BPM")
+        m = QMenu(self)
+        m.addSection("BPM (andamento)")
+        m.addAction(f"Mapear controle físico…   (atual: {key_text(cur)})", lambda: self.learn("BPM"))
+        a = m.addAction("Remover mapeamento", lambda: self.unmap("BPM"))
+        a.setEnabled(bool(cur))
+        return m
 
     def _click_menu(self, m):
         """Botão direito no CLICK: volume, compasso e onde o click toca."""
@@ -1263,7 +1277,12 @@ class PadPianoView(QWidget):
             self.delay_div.setCurrentIndex(int(fx.get("delay_div", 0)))
             self.touch.setValue(int(inst.levels["touch"]))
             self.action_buttons["Sustain (segurar)"].setChecked(inst.sustain)
-            self.action_buttons["Metrônomo liga/desliga"].setChecked(self.engine.metronome.on)
+            click = self.action_buttons["Metrônomo liga/desliga"]
+            on = bool(self.engine.metronome.on)
+            click.setChecked(on)
+            if click.property("playing") != on:          # ▶ parado / ■ tocando (só troca quando muda)
+                click.setProperty("playing", on)
+                click.setIcon(icon("stop" if on else "play", C["text"], 16, active="#ffffff"))
             self.bpm.set_value(inst.bpm)
             vol = inst.layer_volume(self._layer_slot())       # um knob pode ter mexido no volume
             if vol is not None and vol != self.layer_vol.value():
@@ -1274,6 +1293,9 @@ class PadPianoView(QWidget):
         self._rot_rate_text()
         for w in self.mapped.values():
             w.refresh()
+        sync = getattr(self.win, "sync_effect_windows", None)
+        if sync is not None:
+            sync()                          # janelas FX da mesa (Efeitos — Layer N, Delay, Drive...) acompanham
 
     def refresh(self):
         inst = self.inst
@@ -1370,7 +1392,6 @@ class PadPianoView(QWidget):
                             f"stop:0 {bg}, stop:1 {bottom}); border: 1px solid {bd}; color: white;"
                             f" font-size: {size}; font-weight: 700; border-radius: 8px; padding: 0; }}"
                             f"QPushButton:hover {{ border: 2px solid #8fbaff; }}")
-        self.stop_btn.setEnabled(inst.cont_key is not None)
 
         simple = is_simple(inst.device)
         self.device.setCurrentText(SIMPLE if simple else inst.device)

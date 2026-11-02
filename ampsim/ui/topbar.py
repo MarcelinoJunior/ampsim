@@ -1,8 +1,9 @@
-"""Barra superior: logo, abas grandes, estado do áudio, preset da aba com ‹ ›, Arquivo e menu."""
+"""Barra superior: logo, abas grandes, estado do áudio, preset da aba com ‹ › e Webserver.
+Os menus (Arquivo, Exibir, Áudio, Ferramentas, Ajuda) ficam na barra de menus, no canto esquerdo."""
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from .icons import icon, pixmap
@@ -54,7 +55,7 @@ class TopBar(QFrame):
         logo = QLabel()
         logo.setPixmap(pixmap("logo", ACCENT, 34))
         lay.addWidget(logo)
-        # nome e versão: somem na janela estreita (a versão continua em ☰ → Sobre)
+        # nome e versão: somem na janela estreita (a versão continua em Ajuda → Sobre)
         self.names_box = QWidget()
         names = QVBoxLayout(self.names_box)
         names.setContentsMargins(0, 0, 0, 0)
@@ -172,6 +173,16 @@ class TopBar(QFrame):
         self.update_btn.setMinimumHeight(38)
         self.update_btn.setVisible(False)
         lay.addWidget(self.update_btn)
+        # teclado/controlador MIDI: à vista no topo (verde = conectado); clique para trocar, procurar e mapear
+        self.midi_btn = QPushButton()
+        self.midi_btn.setFocusPolicy(Qt.NoFocus)
+        self.midi_btn.setCursor(Qt.PointingHandCursor)
+        self.midi_btn.setMinimumHeight(38)
+        self.midi_btn.setIconSize(QSize(16, 16))
+        self.midi_btn.setStyleSheet("QPushButton { padding: 4px 8px; text-align: left; }"
+                                    "QPushButton::menu-indicator { width: 0; }")
+        self.set_midi("off", "")
+        lay.addWidget(self.midi_btn)
         # tela remota (ampsim/web): celular/tablet na mesma rede como segunda tela
         self.web_btn = QPushButton(" Webserver")
         self.web_btn.setFocusPolicy(Qt.NoFocus)
@@ -181,22 +192,10 @@ class TopBar(QFrame):
         self.web_btn.setStyleSheet("padding: 4px 8px;")
         self.set_web(False)
         lay.addWidget(self.web_btn)
-        self.file_btn = QPushButton(" Arquivo")
-        self.file_btn.setIcon(icon("folder", C["text"], 18))
-        self.file_btn.setFocusPolicy(Qt.NoFocus)
-        self.file_btn.setToolTip("Salvar e abrir cenas e presets em arquivo, importar e compartilhar")
-        self.file_btn.setMinimumHeight(38)
-        lay.addWidget(self.file_btn)
-        self.menu_btn = QPushButton()
-        self.menu_btn.setIcon(icon("menu", C["text"], 18))
-        self.menu_btn.setFocusPolicy(Qt.NoFocus)
-        self.menu_btn.setFixedSize(40, 38)
-        self.menu_btn.setToolTip("Menu")
-        lay.addWidget(self.menu_btn)
 
     # ------------------------------------------------------------------ janela estreita (ex. 1366 px)
     # Três jeitos, do mais largo para o mais estreito: completo; abas sem ícone (o resto igual: cabe em
-    # 1536 px com as 4 abas); compacto (sem o nome/versão, Webserver/Arquivo só com o ícone, abas com ícone).
+    # 1536 px com as 4 abas); compacto (sem o nome/versão, Webserver só com o ícone, abas com ícone).
     FULL, NO_NAV_ICONS, COMPACT = 0, 1, 2
 
     def _set_mode(self, mode):
@@ -204,13 +203,13 @@ class TopBar(QFrame):
         self._compact = mode == self.COMPACT
         self.names_box.setVisible(not self._compact)
         self.web_btn.setText("" if self._compact else " Webserver")
-        self.file_btn.setText("" if self._compact else " Arquivo")
+        self.set_midi(*self._midi)
         for b, ic in zip(self.nav, self._nav_icons):
             b.setIcon(QIcon() if mode == self.NO_NAV_ICONS else ic)
         self._fit_nav()
 
     def _set_compact(self, on):
-        """Estreita: sem o nome/versão e Webserver/Arquivo só com o ícone (dica no mouse)."""
+        """Estreita: sem o nome/versão e Webserver só com o ícone (dica no mouse)."""
         self._set_mode(self.COMPACT if on else self.FULL)
 
     def _fit_nav(self):
@@ -292,6 +291,24 @@ class TopBar(QFrame):
         self.info1.setText(line1)
         self.info2.setText(line2)
 
+    MIDI_TEXT_MAX = 20                  # letras do nome do teclado no botão (o nome inteiro vai na dica)
+
+    def set_midi(self, state, name, tip=""):
+        """state: "ok" (conectado, verde), "busy" (em uso por outro programa, amarelo) ou "off" (nenhum)."""
+        self._midi = (state, name, tip)
+        color = {"ok": C["green"], "busy": C["yellow"]}.get(state, C["dim"])
+        self.midi_btn.setIcon(icon("midi", color, 16))
+        if state == "off":
+            text = "Sem teclado MIDI"
+        else:
+            text = name if len(name) <= self.MIDI_TEXT_MAX else name[:self.MIDI_TEXT_MAX - 1] + "…"
+            if state == "busy":
+                text = "Em uso: " + text
+        # janela estreita: só "MIDI" (a cor do ícone diz se está conectado; o nome vai na dica)
+        self.midi_btn.setText(" MIDI" if getattr(self, "_compact", False) else " " + text)
+        self.midi_btn.setProperty("state", state)
+        self.midi_btn.setToolTip(tip or text)
+
     def set_web(self, on, clients=0, url=""):
         self.web_btn.setIcon(icon("globe", C["green"] if on else C["dim"], 16))
         # largura fixa (a barra é justa em 1536 px): quantos aparelhos fica no ícone/dica
@@ -299,7 +316,3 @@ class TopBar(QFrame):
         self.web_btn.setProperty("clients", clients if on else 0)
         self.web_btn.setToolTip((f"Tela remota ligada em {url}\n{clients} aparelho(s) conectado(s)\n" if on else
                                  "Tela remota desligada\n") + "Clique para configurar")
-
-    def set_menu(self, file_menu, main_menu: QMenu):
-        self.file_btn.setMenu(file_menu)
-        self.menu_btn.setMenu(main_menu)

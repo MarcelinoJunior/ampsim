@@ -1,12 +1,16 @@
 """Controles dos plugins VST3 (o motor está em audio/vst.py: PluginChain e PluginSlot).
 
 API para usar numa parte nova do AmpSim (ex.: uma trilha nova):
- - FxButton(get_chain, open_fn, parent=None, small=False): botão "FX" que acende (verde = algum plugin
-   ligado, vermelho = erro ou plugin não encontrado, amarelo = carregando) e chama open_fn() ao clicar.
+ - FxButton(get_chain, open_fn, parent=None, small=False, state_fn=None): botão "FX" que acende (verde = algum
+   plugin ligado, vermelho = erro ou plugin não encontrado, amarelo = carregando) e chama open_fn() ao clicar.
+   state_fn() -> (texto, "on"|"err"|"loading"|"off") troca o estado (ex.: os efeitos próprios da camada
+   também acendem o botão da mesa); a dica do botão é o texto.
  - FxLine(get_chain, open_fn, label="Plugins"): linha "Plugins: Dragonfly Room Reverb ✓   [FX]".
- - FxChainWindow(get_chain, title, on_downloads=None, parent=None, note_fn=None): janela não modal com a
-   cadeia (até 4 plugins em série): escolher plugin, liga/desliga, Mix, ⚙ painel do plugin, ↑ ↓ ordem,
-   ✕ remover e "+ Adicionar plugin". A janela principal guarda uma por cadeia (MainWindow.open_fx).
+ - FxChainPanel(get_chain, on_downloads=None, parent=None, note_fn=None, intro="", chain_id=None): a cadeia
+   (até 4 plugins em série) como um widget: escolher plugin, liga/desliga, Mix, ⚙ painel do plugin, ↑ ↓
+   ordem, ✕ remover e "+ Adicionar plugin". Vai dentro de outras janelas (Efeitos — Layer N, Vocal — efeitos).
+ - FxChainWindow(get_chain, title, ...): janela não modal só com o FxChainPanel. A janela principal guarda
+   uma por cadeia (MainWindow.open_fx).
  - PluginSlotWidget(get_slot, ...): os controles de um plugin (uma linha da janela).
 Com chain_id ("L1"…"L4", "master", "guitar", "bass", "vocal"), a chave e o Mix têm o botão direito "Mapear
 controle físico…" e o botão "Parâmetros" lista os parâmetros internos do plugin para mapear (midi_map.py).
@@ -39,9 +43,10 @@ class _Bridge(QObject):
 class FxButton(QPushButton):
     """Botão "FX" de uma cadeia: a cor diz se há plugin ligado (verde), erro (vermelho) ou nada (cinza)."""
 
-    def __init__(self, get_chain, open_fn, parent=None, small=False):
+    def __init__(self, get_chain, open_fn, parent=None, small=False, state_fn=None):
         super().__init__("FX", parent)
         self.get_chain = get_chain
+        self.state_fn = state_fn
         self.small = small
         self.setFocusPolicy(Qt.NoFocus)
         self.setCursor(Qt.PointingHandCursor)
@@ -56,8 +61,11 @@ class FxButton(QPushButton):
         self.sync()
 
     def sync(self):
-        chain = self.get_chain()
-        text, st = chain.summary() if chain is not None else ("Nenhum plugin", "off")
+        if self.state_fn is not None:
+            text, st = self.state_fn()
+        else:
+            chain = self.get_chain()
+            text, st = chain.summary() if chain is not None else ("Nenhum plugin", "off")
         key = (text, st)
         if key == self._state:
             return
@@ -65,10 +73,20 @@ class FxButton(QPushButton):
         color = C[STATE_COLOR[st]]
         border = color if st != "off" else C["border2"]
         size = "7.5pt" if self.small else "8pt"
+        pad = "0px" if self.width() < 30 else "0px 4px"
         self.setStyleSheet(f"QPushButton {{ background: {C['card']}; border: 1px solid {border}; color: {color}; "
-                           f"font-weight: 800; font-size: {size}; border-radius: 5px; padding: 0px 4px; }}"
-                           f"QPushButton:hover {{ border-color: {C['accent']}; }}")
-        self.setToolTip("Plugins (FX): " + text + "\nClique para escolher plugins VST3 (reverb, delay, EQ…)")
+                           f"font-weight: 800; font-size: {size}; border-radius: 5px; padding: {pad}; }}"
+                           f"QPushButton:hover {{ border-color: {C['accent']}; }}"
+                           f"QPushButton:disabled {{ color: {C['faint']}; border-color: {C['border']}; }}")
+        if self.state_fn is not None:
+            self.setToolTip(text)
+        else:
+            self.setToolTip("Plugins (FX): " + text + "\nClique para escolher plugins VST3 (reverb, delay, EQ…)")
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._state = None                  # o espaçamento interno depende da largura
+        self.sync()
 
     @property
     def state(self):
@@ -339,11 +357,11 @@ class PluginSlotWidget(QWidget):
         self.status.setToolTip(slot.load_detail or "")
 
 
-# ------------------------------------------------------------------ janela da cadeia
-class FxChainWindow(QDialog):
-    """Janela (não modal) "Plugins — …": a cadeia FX de uma camada, do Master ou de uma trilha."""
+# ------------------------------------------------------------------ cadeia (widget) e janela da cadeia
+class FxChainPanel(QWidget):
+    """A cadeia FX (plugins VST3 em série) de uma camada, do Master ou de uma trilha, como widget."""
 
-    def __init__(self, get_chain, title, on_downloads=None, parent=None, note_fn=None, intro="", chain_id=None):
+    def __init__(self, get_chain, on_downloads=None, parent=None, note_fn=None, intro="", chain_id=None):
         super().__init__(parent)
         self.get_chain = get_chain
         self.chain_id = chain_id            # para o mapeamento MIDI (midi_map.py): "L1", "master", "guitar"…
@@ -352,12 +370,10 @@ class FxChainWindow(QDialog):
         self._chain = None
         self._shown = None
         self.rows = []
-        self.setWindowTitle(title)
-        self.setModal(False)
-        self.resize(540, 470)
         self.bridge = _Bridge(self)          # filho do widget: some com ele (sem ciclo pelo C++)
         self.bridge.changed.connect(self._sync)
         lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
         self.intro = QLabel(intro or "Plugins em série, de cima para baixo (até 4). O painel de cada plugin "
                             "(⚙) abre numa janela própria.")
         self.intro.setWordWrap(True)
@@ -483,3 +499,34 @@ class FxChainWindow(QDialog):
         for r in self.rows:
             r.fill()
             r.refresh()
+
+
+class FxChainWindow(QDialog):
+    """Janela (não modal) "Plugins — …": a cadeia FX de uma camada, do Master ou de uma trilha."""
+
+    def __init__(self, get_chain, title, on_downloads=None, parent=None, note_fn=None, intro="", chain_id=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setModal(False)
+        self.resize(540, 470)
+        lay = QVBoxLayout(self)
+        self.panel = FxChainPanel(get_chain, on_downloads, self, note_fn=note_fn, intro=intro, chain_id=chain_id)
+        lay.addWidget(self.panel)
+
+    # o que as outras partes (e os testes) usam da cadeia
+    get_chain = property(lambda self: self.panel.get_chain)
+    chain_id = property(lambda self: self.panel.chain_id)
+    rows = property(lambda self: self.panel.rows)
+    add_btn = property(lambda self: self.panel.add_btn)
+    count_lab = property(lambda self: self.panel.count_lab)
+    note = property(lambda self: self.panel.note)
+    intro = property(lambda self: self.panel.intro)
+
+    def bind(self):
+        self.panel.bind()
+
+    def refresh_lists(self):
+        self.panel.refresh_lists()
+
+    def add_slot(self):
+        self.panel.add_slot()

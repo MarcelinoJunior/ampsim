@@ -99,9 +99,10 @@ def match_output(short_name, candidates):
 class DeviceWatcher:
     """Compara a lista atual com a anterior. A primeira leitura só guarda (não avisa nada)."""
 
-    def __init__(self, outputs=audio_outputs, midis=midi_inputs):
-        self._outputs_fn = outputs
-        self._midis_fn = midis
+    def __init__(self, outputs=None, midis=None):
+        # sem função própria: lê as listas do módulo na hora (os testes trocam audio_outputs/midi_inputs)
+        self._outputs_fn = outputs or (lambda: audio_outputs())
+        self._midis_fn = midis or (lambda: midi_inputs())
         self._outs = None
         self._midis = None
 

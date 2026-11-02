@@ -173,6 +173,13 @@ def main():
     from .ui.i18n import install_translator
 
     install_translator(app)            # Fechar/Cancelar/Sim/Não… dos diálogos do Qt em português
+    # um AmpSim por vez: o segundo só traz o primeiro para a frente (dois brigam pelo teclado MIDI)
+    from .single_instance import InstanceServer, ask_running_to_show
+
+    if ask_running_to_show():
+        sys.exit(0)
+    opened = []
+    instance = InstanceServer(lambda: opened and opened[0].bring_to_front())
     icon = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "ampsim.ico")
     if os.path.exists(icon):
         app.setWindowIcon(QIcon(icon))
@@ -197,6 +204,8 @@ def main():
     from .ui.main_window import MainWindow
 
     win = MainWindow(engine)
+    opened.append(win)
+    win.instance_server = instance
     app.installEventFilter(win.kbd)
     app.applicationStateChanged.connect(
         lambda s: win.kbd.release_all() if s != Qt.ApplicationActive else None)

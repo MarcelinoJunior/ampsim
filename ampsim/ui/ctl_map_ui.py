@@ -200,13 +200,30 @@ def mappable_widgets(win):
     for name in MM.TRACKS:
         page = win.pages.get(name)
         out.update(getattr(page, "controls_by_id", {}) or {})
+    effect_windows = getattr(win, "effect_windows", None)
+    for dlg in (effect_windows() if effect_windows else ()):       # janelas FX da mesa (fx_windows.py)
+        for tid, w in getattr(dlg, "controls_by_id", {}).items():
+            if tid not in out:
+                out[tid] = w
+    return out
+
+
+def all_mappable_widgets(win):
+    """[(id, widget)] incluindo os controles repetidos nas janelas FX da mesa (o mesmo id da aba)."""
+    out = list(mappable_widgets(win).items())
+    seen = {id(w) for _, w in out}
+    effect_windows = getattr(win, "effect_windows", None)
+    for dlg in (effect_windows() if effect_windows else ()):
+        for tid, w in getattr(dlg, "controls_by_id", {}).items():
+            if id(w) not in seen:
+                out.append((tid, w))
     return out
 
 
 def refresh_tags(win):
     """Ponto verde nos knobs mapeados e a dica com o controle físico (todas as abas)."""
     cmap = win.inst.ctl_map
-    for tid, w in mappable_widgets(win).items():
+    for tid, w in all_mappable_widgets(win):
         tag_widget(w, cmap.get(tid))
 
 
@@ -231,8 +248,8 @@ def sync_widgets(win, tids):
     pages = set()
     for tid in tids:
         info = MM.target_info(tid)
-        if info is None or info["group"] == "Plugins":
-            continue
+        if info is None or info["group"] in ("Plugins", "Saída"):
+            continue                    # (a janela do compressor confere sozinha a cada 0,3 s)
         track, effect, key = info["track"], info["effect"], info["key"]
         page = win.pages.get(track)
         if page is None:

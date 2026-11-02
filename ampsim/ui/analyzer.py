@@ -220,7 +220,9 @@ class EqGraph(QWidget):
             qp.drawEllipse(c, 7, 7)
             qp.setPen(QColor("#c9d1dc"))
             ty = c.y() - 22 if c.y() - 22 > r.top() else c.y() + 9
-            qp.drawText(QRectF(c.x() - 40, ty, 80, 13), Qt.AlignCenter, h.label)
+            # o nome não sai da tela nos pontos da ponta (Corte agudo em 20 kHz)
+            tx = min(max(c.x() - 40, 0.0), self.width() - 80.0)
+            qp.drawText(QRectF(tx, ty, 80, 13), Qt.AlignCenter, h.label)
 
     def _band_at(self, pos):
         r = self._area()
@@ -403,8 +405,10 @@ class TrackAnalyzer(QFrame):
         g.update()
 
     def _tick(self):
+        claim = self.page.engine.rta_claim           # a aba Equalizador está usando o analisador do motor
+        busy = claim is not None and claim != self.page.name
         if not self.isVisible():
-            if self.page.engine.rta_track == self.page.name:
+            if self.page.engine.rta_track == self.page.name and claim is None:
                 self.page.engine.rta_track = None
             return
         v = self.track().values["eq"]
@@ -413,10 +417,10 @@ class TrackAnalyzer(QFrame):
             self._eq_sig = sig
             self.refresh()
         eng = self.page.engine
-        want = self.isVisible() and (self.show_rta.isChecked() or self.show_in.isChecked())
+        want = not busy and self.isVisible() and (self.show_rta.isChecked() or self.show_in.isChecked())
         if want:
             eng.rta_track = self.page.name
-        elif eng.rta_track == self.page.name:
+        elif eng.rta_track == self.page.name and claim is None:
             eng.rta_track = None
         if not want or eng.stream is None:
             if self.graph.rta_out is not None or self.graph.rta_in is not None:

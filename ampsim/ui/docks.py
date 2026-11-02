@@ -14,7 +14,7 @@ por isso a largura mínima da janela é a da tela Pad/Piano em todas as abas (es
 à Pad/Piano não tem como faltar espaço).
 
 Numa subjanela o nome já está na barra dela: o título repetido dentro do painel some, e os botões que
-ficavam nele (☰ e recolher do Setlist, Parar e EQ do Pad contínuo) passam para a barra da subjanela.
+ficavam nele (☰ e recolher do Setlist) passam para a barra da subjanela.
 """
 import base64
 
@@ -123,10 +123,7 @@ class DockManager:
         sl.more.setFixedSize(26, 20)
         sl.fold.setFixedSize(24, 20)
         self.titles["setlist"].add_extras(sl.more, sl.fold)
-        pv.stop_btn.setFixedHeight(20)
-        pv.cont_eq_btn.setFixedSize(28, 20)
         self.titles["pad_continuo"].set_label(pv.cont_title)      # "Pad contínuo · segue o acorde"
-        self.titles["pad_continuo"].add_extras(pv.stop_btn, pv.cont_eq_btn)
         for ws in self.inner_heads.values():
             for w in ws:
                 w.hide()

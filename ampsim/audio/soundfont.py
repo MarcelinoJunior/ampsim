@@ -104,6 +104,12 @@ class SoundFontEngine:
             "fluid_synth_all_sounds_off": ([P, I], I),
             "fluid_synth_set_gain": ([P, F], None),
             "fluid_synth_process": ([P, I, I, P, I, P], I),
+            "fluid_synth_set_reverb_group_roomsize": ([P, I, D], I),
+            "fluid_synth_set_reverb_group_damp": ([P, I, D], I),
+            "fluid_synth_set_reverb_group_width": ([P, I, D], I),
+            "fluid_synth_get_reverb_group_roomsize": ([P, I, C.POINTER(D)], I),
+            "fluid_synth_get_reverb_group_damp": ([P, I, C.POINTER(D)], I),
+            "fluid_synth_get_reverb_group_width": ([P, I, C.POINTER(D)], I),
         }
         for name, (args, res) in sig.items():
             fn = getattr(lib, name)
@@ -155,6 +161,27 @@ class SoundFontEngine:
 
     def cc(self, chan, ctrl, val):
         self.lib.fluid_synth_cc(self.synth, chan, ctrl, max(0, min(127, int(val))))
+
+    def set_reverb(self, groups, size=None, damp=None, width=None):
+        """Caráter do reverb do FluidSynth só nos grupos de efeito dados (camadas das teclas = 0-3): tamanho
+        (room size 0..1), abafamento dos agudos (damp 0..1) e largura (0..1)."""
+        lib = self.lib
+        for g in groups:
+            if size is not None:
+                lib.fluid_synth_set_reverb_group_roomsize(self.synth, g, min(max(float(size), 0.0), 1.0))
+            if damp is not None:
+                lib.fluid_synth_set_reverb_group_damp(self.synth, g, min(max(float(damp), 0.0), 1.0))
+            if width is not None:
+                lib.fluid_synth_set_reverb_group_width(self.synth, g, min(max(float(width), 0.0), 1.0))
+
+    def get_reverb(self, group):
+        """(tamanho, abafamento, largura) do reverb de um grupo de efeito (para os testes)."""
+        out = []
+        for name in ("roomsize", "damp", "width"):
+            v = C.c_double()
+            getattr(self.lib, "fluid_synth_get_reverb_group_" + name)(self.synth, group, C.byref(v))
+            out.append(v.value)
+        return tuple(out)
 
     def pitch_bend(self, chan, val):
         self.lib.fluid_synth_pitch_bend(self.synth, chan, val)

@@ -8,6 +8,8 @@ Cada controle mapeável tem um identificador estável (o mesmo da propriedade Qt
     "<trilha>/preset/prev|next"       preset anterior/próximo da aba
     "fx/<cadeia>/<n>/on|mix"          plugin n (1-4) de uma cadeia FX (L1-L4, master, guitar, bass, vocal)
     "fx/<cadeia>/<n>/param:<nome>"    parâmetro interno do plugin (nome do parâmetro no plugin)
+    "out/comp/<ajuste>"              caráter do compressor da saída (janela "Compressor da saída":
+                                     threshold, ratio, attack, release, knee, makeup e auto)
 
 Os mapeamentos ficam em Instruments.ctl_map: {id: {"key": [tipo, canal, nº], "label": texto,
 "plugin": "vst3:Nome.vst3" (só fx), "param": nome (só parâmetro)}}. Vão na sessão e no perfil de cada
@@ -31,7 +33,7 @@ TRACK_NAMES = {"guitar": "Guitarra", "bass": "Baixo", "vocal": "Vocal"}
 CHAINS = ("L1", "L2", "L3", "L4", "master", "guitar", "bass", "vocal")
 CHAIN_NAMES = {"L1": "Layer 1", "L2": "Layer 2", "L3": "Layer 3", "L4": "Layer 4", "master": "Master",
                "guitar": "Guitarra", "bass": "Baixo", "vocal": "Vocal"}
-GROUPS = ("Pad/Piano", "Guitarra", "Baixo", "Vocal", "Plugins")
+GROUPS = ("Pad/Piano", "Guitarra", "Baixo", "Vocal", "Saída", "Plugins")
 KINDS = ("cc", "note", "pc")
 # controles das trilhas que não são mapeáveis: o modelo do amp é o seletor (amp/captura/plugin), arquivos
 SKIP = {("amp", "model")}
@@ -71,6 +73,8 @@ def target_info(tid):
     switch = liga/desliga (alterna a cada toque); button = ação (preset anterior/próximo)."""
     if not isinstance(tid, str) or len(tid) > 300:
         return None
+    if tid.startswith("out/"):
+        return _out_info(tid)
     if tid.startswith("fx/"):
         parts = tid.split("/", 3)
         if len(parts) != 4 or parts[1] not in CHAINS or not parts[2].isdigit() or not 1 <= int(parts[2]) <= 4:
@@ -113,6 +117,22 @@ def target_info(tid):
     if p is None:
         return None
     return dict(base, kind="choice" if p.is_choice else "knob", param=p, label=f"{tname} › {eff.title} › {p.label}")
+
+
+def _out_info(tid):
+    """Compressor da saída: "out/comp/<ajuste>" (dsp/outcomp.py)."""
+    from .dsp import outcomp
+    parts = tid.split("/")
+    if len(parts) != 3 or parts[1] != "comp":
+        return None
+    key = parts[2]
+    base = dict(group="Saída", track=None, effect="comp", key=key, out="comp")
+    if key == "auto":
+        return dict(base, kind="switch", param=None, label="Saída › Compressor › Compensação automática")
+    p = outcomp.PARAM_BY_KEY.get(key)
+    if p is None:
+        return None
+    return dict(base, kind="knob", param=p, label=f"Saída › Compressor › {p.label}")
 
 
 def kinds_for(tid):
@@ -334,6 +354,17 @@ class ControlMap:
             return False
         if info["group"] == "Plugins":
             return self._apply_fx(info, entry or {}, kind, value)
+        if info["group"] == "Saída":
+            e = self.engine
+            if not hasattr(e, "set_comp_settings"):
+                return False
+            if info["kind"] == "switch":
+                e.set_comp_settings(auto=not e.comp_settings["auto"])
+            elif kind == "cc":
+                e.set_comp_settings({info["key"]: cc_to_value(info["param"], value)})
+            else:
+                return False
+            return True
         track = self.engine.tracks.get(info["track"])
         if track is None:
             return False

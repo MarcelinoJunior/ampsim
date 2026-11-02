@@ -44,7 +44,6 @@ class FileMenu(QMenu):
         share.addAction("Timbres do teclado (Pad/Piano)", lambda: self.copy_code("teclas"))
         self.addSeparator()
         act("Abrir a pasta de cenas e presets", self.open_folder)
-        self.addAction("Sobre o AmpSim…", lambda: self.win.show_about())
 
     # ------------------------------------------------------------------ montar documentos
     def _current_kind(self):

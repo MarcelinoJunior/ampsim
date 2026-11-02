@@ -12,6 +12,37 @@ não tem certificado pago). Depois de instalado, o AmpSim se atualiza sozinho.
 
 > 🐧📱 **Em breve:** versão para **Linux** e para **smartphone**.
 
+### ✨ Novidades da versão 1.6
+
+- 📊 **Aba Equalizador na barra de baixo** (curva + RTA, redimensionável pelo divisor de cima da barra): no
+  topo você escolhe a **pista**: entradas (**Guitarra, Baixo, Vocal**) ou saídas (**Layer 1–4, Pad contínuo,
+  Master**). Arraste os pontos direto na curva; o RTA mostra o som depois do EQ (e, se quiser, antes).
+  Layers e Master ganharam um EQ novo; Guitarra, Baixo, Vocal e Pad usam o EQ que já tinham.
+- 🎹 **Botão Resetar mapeamento** em **MIDI / Controlador**: apaga o mapeamento do controlador atual
+  (pads, knobs, botões e os controles das abas e plugins) para mapear tudo de novo.
+- 🐞 **Tecla que trocava o timbre** (ex.: o F3 no SMK-25): uma tecla apertada durante o assistente virava o
+  botão PLAY/STOP. Agora o assistente desconfia de tecla e pede confirmação, a lista **Mapeamentos**
+  mostra os botões e o **Monitor MIDI** diz o que cada nota faz (ex.: *botão STOP (Próximo timbre)*).
+
+### ✨ Novidades da versão 1.5.1
+
+- 🗜️ **Compressor da saída que funciona de verdade**: age antes do Master (o volume do Master não
+  muda o quanto ele comprime); em 100% segura os picos (até ~25 dB no preset *Forte*) mantendo o
+  volume, e o VU laranja do fader **Comp.** acende no PC e no celular. Botão **FX** embaixo dele:
+  limiar, razão, ataque, release, joelho, compensação e presets *Suave / Segurar o pedal / Forte*.
+- 🎚️ **Botão FX na mesa**: **L1–L4** e **Vocal** com a linha de baixo dividida em **M | FX**
+  (efeitos e plugins de cada camada / da voz); **Delay, Drive e Reverb** com FX para tempo,
+  repetições, tom, tamanho, brilho, largura…
+- 🎹 **Teclado MIDI sempre à vista**: na barra de cima (verde = conectado), e o AmpSim **usa o
+  teclado sozinho** ao abrir ou ao conectar, com aviso na tela. Se outro programa estiver usando o
+  teclado, avisa e conecta assim que ele ficar livre. O AmpSim não abre duas vezes (o segundo
+  clique só traz a janela para a frente).
+- 📋 **Menus no canto esquerdo**: Arquivo · Exibir · Áudio · Ferramentas · Ajuda (saíram o botão
+  Arquivo e o ☰ da direita).
+- ⏱️ **Metrônomo**: CLICK com ▶/■ e mapeável num botão do controlador; o **BPM** mapeável num knob.
+- 🎛️ **Pad contínuo** mais limpo: sem o botão Parar (clique de novo no tom para parar) e os
+  ajustes (EQ e ambiente) dentro da caixa.
+
 ### ✨ Novidades da versão 1.5 (estável)
 
 - 🎤 **Nova aba Vocal**: microfone com filtro de graves, noise gate, compressor vocal, EQ de voz,
@@ -167,7 +198,7 @@ Para desligar, ou para verificar na hora, use **Configurações → Atualizaçõ
 
 ## Primeiro uso: escolhendo a placa de som
 
-1. Clique na placa/latência no topo (ou ☰ → **Placa de som e driver…**).
+1. Clique na placa/latência no topo (ou menu **Áudio → Placa de som e driver…**).
 2. **API de áudio**: use **ASIO** (menor atraso). Sem ASIO, use **Windows WASAPI** com
    "modo exclusivo", ou **WDM-KS**.
 3. Escolha a **Entrada** (onde a guitarra/baixo está plugada) e a **Saída** (fone/caixa).
@@ -201,12 +232,12 @@ Todas as abas seguem o mesmo desenho:
 
 | Onde | O que tem |
 |---|---|
-| **Menu (Arquivo · Exibir)** | **Exibir** mostra/esconde cada subjanela, **Travar subjanelas** e **Restaurar layout padrão**. Cada subjanela pode ser arrastada, redimensionada pelos divisores ou solta como janela própria (até em outro monitor); o AmpSim lembra o seu layout |
-| **Barra de cima** | abas **Guitarra · Baixo · Pad/Piano · Vocal**; o estado do áudio (clique para ligar/desligar); a placa e a latência (clique para configurar); o **Preset** da aba com **‹ ›** e o botão de salvar; **Arquivo** e o menu **☰** |
+| **Menus (canto de cima, à esquerda)** | **Arquivo** (abrir, salvar e compartilhar cenas e presets; Sair) · **Exibir** (cada subjanela, a barra de baixo, **Travar subjanelas** e **Restaurar layout padrão**) · **Áudio** (placa de som, ligar/desligar, teclado MIDI, plugins no Master, pânico) · **Ferramentas** (Downloads: timbres e plugins, tela remota) · **Ajuda** (teclas de atalho, atualização, Sobre). Cada subjanela pode ser arrastada, redimensionada pelos divisores ou solta como janela própria (até em outro monitor); o AmpSim lembra o seu layout |
+| **Barra de cima** | abas **Guitarra · Baixo · Pad/Piano · Vocal**; o estado do áudio (clique para ligar/desligar); a placa e a latência (clique para configurar); o **Preset** da aba com **‹ ›** e o botão de salvar; **Webserver** (tela remota) |
 | **Banco de Presets** (esquerda) | busca e lista de tudo: timbres do Pad/Piano (prontos e os seus), presets de Guitarra e Baixo, amp/efeitos das teclas e os arquivos `.ampsim` de Documentos\AmpSim. Botão direito num item: exportar, copiar código, excluir |
 | **Centro** | a aba aberta |
 | **Painel da direita** | **Instrumento / Layer** no Pad/Piano; trilha e gabinete na Guitarra/Baixo |
-| **Barra de baixo** | **Pads** (pads contínuos e de bateria), **Faders / Pads** (volume das camadas L1–L4, pad contínuo e pads com mute de emergência; rotação, velocidade da rotação, reverb, drive, delay e master; os 8 pads e o gravador: REC/STOP grava o som do AmpSim ou uma entrada, e a gravação vai para um pad), **MIDI / Controlador** e **Configurações**. A seta à direita recolhe a barra; cada aba lembra se ela fica aberta ou fechada |
+| **Barra de baixo** | **Pads** (pads contínuos e de bateria), **Faders / Pads** (volume das camadas L1–L4, pad contínuo e pads com mute de emergência; rotação, velocidade da rotação, reverb, drive, delay, vocal, master e Comp.; botão **FX** embaixo dos faders: **L1–L4** (Rotação, Drive, Delay e plugins da camada), **Reverb/Drive/Delay** (tamanho, brilho, tom, repetições…), **Vocal** (os pedais e plugins da voz) e **Comp.** (janela *Compressor da saída*: limiar, razão, ataque, release, joelho, compensação e presets *Suave / Segurar o pedal / Forte*; o fader é quanto comprimir e age antes do Master); os 8 pads e o gravador: REC/STOP grava o som do AmpSim ou uma entrada, e a gravação vai para um pad), **MIDI / Controlador**, **Configurações** e **Equalizador** (curva + RTA da pista escolhida em cima: Guitarra, Baixo, Vocal, Layers, Pad contínuo ou Master). Arraste o divisor de cima para aumentar a barra. A seta à direita recolhe a barra; cada aba lembra se ela fica aberta ou fechada |
 | **Teclas de atalho** | Alt+Espaço: mute geral (faixa vermelha “SEM SOM”) · Alt+1 a Alt+4: mute das camadas · Alt+P / Alt+B: mute do pad contínuo / dos pads · Ctrl+→ / Ctrl+←: próximo / anterior preset · F1 F2 F3 F4: abas · Alt+V: mudo da voz · Esc: pânico · Ctrl+R: gravar · Ctrl+T: tap tempo · Ctrl+Espaço: parar o pad. Troque em Configurações → Teclas de atalho |
 
 ![Faders / Pads na barra de baixo](docs/img/mixer.png)
@@ -258,7 +289,7 @@ Todas as abas seguem o mesmo desenho:
 Cada camada do teclado (**L1–L4**), a **Guitarra**, o **Baixo**, a **Vocal** e o **Master** têm um
 botão **FX** (verde = plugin ligado, vermelho = erro). Ele abre uma janela com até **4 plugins em
 série**: escolha o plugin, ligue/desligue, ajuste o **Mix**, mude a ordem (↑ ↓) e abra o painel
-do plugin (⚙). O AmpSim procura plugins nas pastas padrão de VST3 do Windows; em **☰ → Downloads:
+do plugin (⚙). O AmpSim procura plugins nas pastas padrão de VST3 do Windows; em **Ferramentas → Downloads:
 timbres e plugins** você instala o **Dragonfly Reverb** (gratuito, GPL-3.0) com um clique. Se um
 plugin der erro ou ficar pesado demais, só ele é desligado — o som continua. Os plugins das
 camadas e das trilhas vão junto nos presets e músicas; quem recebe um preset precisa ter o mesmo
@@ -268,7 +299,9 @@ plugin instalado.
 
 - **Cabeçalho**: o timbre atual, o BPM e os botões **TAP**, **SUST.** (sustain), **OIT −/+** e
   **PARAR** (solta tudo); embaixo, **Layer 1 / Layer 2** e o modo do teclado.
-- **Pad contínuo**: os botões grandes **C D E F G A B Parar** ligam o "tapete" no tom.
+- **Pad contínuo**: os botões grandes **C D E F G A B** (e os sustenidos) ligam o "tapete" no tom; clicar de
+  novo no tom que está tocando para (com fade). O botão de ajustes (símbolo de equalizador), dentro da
+  caixa, no vão entre D# e F#, abre o EQ e o ambiente do pad.
 - **Knobs grandes**: Volume, Reverb, Chorus, Shimmer, Brilho, Ataque, Release e Master.
 - **Teclado** na tela. Em **Na tela** dá para trocar pelo desenho de um controlador (M-VAVE
   SMK-25, Yamaha PSR-E473, Roland VR-730), em homenagem aos originais.
@@ -318,8 +351,8 @@ clique *Tap* no ritmo.
 e prévia). Presets: Worship Moderno, Worship Sala Grande, Acústico, Cinemático, Balada Pop…
 
 **Pad contínuo (banco B)**: cada pad liga o "tapete" no tom (C, D, E…); trocar de tom faz
-transição suave; *Parar* encerra com fade. Para abrir o **EQ do pad contínuo**, clique com o
-botão direito num pad B (ou no botão **EQ…** ao lado do timbre). Dá para:
+transição suave; tocar de novo o mesmo tom encerra com fade. Para abrir o **EQ do pad contínuo**, clique
+com o botão direito num pad B (ou no botão de ajustes dentro da caixa do pad contínuo). Dá para:
 - cortar graves e agudos (24 dB/oitava), para tirar os harmônicos que embolam com o baixo ou
   brigam com a voz;
 - ajustar graves, médios e agudos;
@@ -338,7 +371,9 @@ Há atalhos prontos como *Sem embolar* e *Atrás da banda*.
   música carrega tudo de uma vez. Se o pad contínuo estiver tocando, ele vai para o tom da música.
   Arraste para mudar a ordem; **◀ ▶**, **Ctrl+PgUp / Ctrl+PgDn** ou um botão/pedal do
   controlador ("Próxima música") trocam de música. Dá para ter vários setlists.
-- **Metrônomo:** botão **CLICK** ao lado do TAP (Ctrl+M; botão direito: volume e compasso). Em
+- **Metrônomo:** botão **CLICK** ao lado do TAP: ▶ toca, ■ para (Ctrl+M). Botão direito no CLICK:
+  mapear num botão do controlador, volume e compasso; botão direito no **BPM**: mapear num knob
+  (60 a 180 BPM). Em
   **Placa de som e driver → Saída do metrônomo**, mande o click para um par de saídas livre da
   placa (ex.: 3-4 nos fones da banda): ele não vaza para o PA.
 - **Saúde do áudio:** ao lado da placa, na barra de cima, **● sem falhas** (verde) ou **● N falhas**
@@ -346,7 +381,7 @@ Há atalhos prontos como *Sem embolar* e *Atrás da banda*.
   o AmpSim avisa "Áudio caiu" e religa sozinho quando a placa voltar.
 - **Pad que segue o acorde** (aba Pads): o tom do pad contínuo acompanha o acorde da mão esquerda
   (abaixo do ponto de divisão), na hora ou na próxima batida do BPM.
-- **Pianos gravados** (menu ☰ → Timbres adicionais): Piano de Armário, Piano de Cauda YDP e
+- **Pianos gravados** (menu Ferramentas → Downloads: timbres e plugins): Piano de Armário, Piano de Cauda YDP e
   Salamander (Yamaha C5), baixados quando você quiser.
 
 ## Tela remota no celular ou tablet (Webserver)
@@ -386,7 +421,7 @@ mesma janela se outro programa já usar.
 
 ## Compartilhar cenas e presets (menu Arquivo)
 
-No botão **☰ Arquivo**:
+No menu **Arquivo** (canto de cima, à esquerda):
 
 | Opção | O que faz |
 |---|---|
@@ -423,6 +458,9 @@ Tudo o que vem de fora é conferido antes de entrar:
    Mapeamentos** aparecem todos, por aba, com remover. Plugin mapeado que saiu da cadeia: o
    mapeamento fica inativo até ele voltar. O microfone só liga por um toque no controle mapeado,
    nunca sozinho ao abrir sessão ou preset.
+5. **Uma tecla faz outra coisa?** (ex.: trocar o timbre em vez de tocar): olhe o **Monitor** da aba: ele diz
+   o que aquela nota faz. Para tirar, remova em **Mapeamentos**; para recomeçar do zero, use **Resetar
+   mapeamento** (só o controlador atual; as funções escolhidas nas listas continuam).
 
 ## Latência: dicas para tocar sem atraso
 
@@ -441,6 +479,7 @@ Tudo o que vem de fora é conferido antes de entrar:
 | "Dispositivo indisponível" | Feche outros programas de áudio; no ASIO4ALL, ligue a saída da placa no painel |
 | Teclado do PC não toca | Em **Configurações**, marque "Teclado do PC toca as notas" e deixe a janela do AmpSim em primeiro plano |
 | Estalos | Aumente o buffer; verifique o contador de falhas no topo |
+| Uma tecla não toca e faz outra coisa | Ela foi mapeada como botão: veja o **Monitor** em **MIDI / Controlador** e remova em **Mapeamentos** (ou **Resetar mapeamento**) |
 | Erro inesperado | Veja `%APPDATA%\AmpSim\error.log` |
 
 ## Para quem quer mexer no código

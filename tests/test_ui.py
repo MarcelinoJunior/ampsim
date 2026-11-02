@@ -68,7 +68,7 @@ def test_everything_fits_1536x800(win, app):
     """Todas as abas e todas as abas da barra inferior, sem barra de rolagem e sem crescer a janela."""
     for page in range(win.tabs.count()):            # Guitarra, Baixo, Pad/Piano e Vocal
         win.tabs.setCurrentIndex(page)
-        for tab in range(4):
+        for tab in range(5):
             win.dock.show_tab(tab)
             app.processEvents()
             assert (win.width(), win.height()) == (1536, 800), (page, tab)
@@ -150,13 +150,12 @@ def test_dock_remembers_collapsed_per_page(win, app):
 
 # ------------------------------------------------------------------ menu Arquivo
 def test_file_menu_is_visible_and_complete(win):
-    assert "Arquivo" in win.topbar.file_btn.text()
+    assert win.menu_bar.actions()[0].menu() is win.file_menu
     texts = [a.text() for a in win.file_menu.actions()]
     for want in ("Abrir cena ou preset…", "Salvar cena…", "Exportar preset", "Copiar código para compartilhar",
                  "Abrir a pasta de cenas e presets"):
         assert any(t.startswith(want) for t in texts), want
-    main = [a.text() for a in win.topbar.menu_btn.menu().actions()]
-    assert "Arquivo" in main and "Sair (salva a sessão)" in main
+    assert "Sair (salva a sessão)" in texts
 
 
 @needs_sf
@@ -324,8 +323,57 @@ def test_continuous_pad_grid_has_all_12_keys(win):
     QTest.mouseClick(pv.cont_buttons["C#"], Qt.LeftButton)      # mesmo tom de novo = para
     assert win.inst.cont_key is None
     QTest.mouseClick(pv.cont_buttons["F#"], Qt.LeftButton)
-    QTest.mouseClick(pv.stop_btn, Qt.LeftButton)
+    QTest.mouseClick(pv.cont_buttons["F#"], Qt.LeftButton)     # sem botão Parar: o tom de novo para
     assert win.inst.cont_key is None
+    assert not hasattr(pv, "stop_btn")
+
+
+def test_continuous_pad_settings_button_inside_the_box(win, app, monkeypatch):
+    """Ajustes (EQ e ambiente) do pad contínuo ficam dentro da caixa, no vão entre D# e F# (não na barra)."""
+    pv = win.pad_view
+    win.tabs.setCurrentWidget(pv)
+    app.processEvents()
+    b = pv.cont_eq_btn
+    card = pv.cont_buttons["C"].parentWidget()
+    assert b.parentWidget() is card and b.objectName() == "chip" and b.isVisible()
+    g = b.geometry()
+    assert pv.cont_buttons["D#"].geometry().right() < g.left() and g.right() < pv.cont_buttons["F#"].geometry().left()
+    assert g.width() >= 30 and g.height() >= 30 and g.right() <= card.width()
+    opened = []
+    monkeypatch.setattr(pv, "open_pad_eq", lambda *a: opened.append(1))
+    b.clicked.disconnect()
+    b.clicked.connect(pv.open_pad_eq)
+    b.click()
+    assert opened
+
+
+def test_metronome_play_stop_and_bpm_map_to_the_controller(win, app, monkeypatch):
+    """CLICK mostra ▶/■ e liga/desliga pelo controlador; o BPM vai num knob (60 a 180)."""
+    pv, inst, met = win.pad_view, win.inst, win.engine.metronome
+    monkeypatch.setattr(win, "click_output_ok", lambda: True)
+    click = pv.action_buttons["Metrônomo liga/desliga"]
+    met.on = False
+    pv.refresh_values()
+    assert click.property("playing") is False and not click.isChecked()
+    inst.free_map["Metrônomo liga/desliga"] = ["note", 0, 36]
+    inst.handle_midi(0x90, 36, 100)
+    pv.refresh_values()
+    assert met.on and click.isChecked() and click.property("playing") is True
+    inst.handle_midi(0x90, 36, 100)
+    assert not met.on
+    inst.free_map["BPM"] = ["cc", 0, 20]
+    inst.handle_midi(0xB0, 20, 127)
+    assert round(inst.bpm) == 180
+    inst.handle_midi(0xB0, 20, 0)
+    assert round(inst.bpm) == 60
+    pv.refresh_values()
+    assert pv.bpm.value() == 60
+    # botão direito no BPM: mapear / remover
+    texts = [a.text() for a in pv.bpm_menu().actions()]
+    assert any(t.startswith("Mapear controle físico") for t in texts) and "Remover mapeamento" in texts
+    # botão direito no CLICK: mapear vem antes do volume/compasso
+    texts = [a.text() for a in pv.mapped["Metrônomo liga/desliga"].menu().actions() if a.text()]
+    assert texts.index("Mapear controle físico…") < next(i for i, t in enumerate(texts) if t.startswith("Volume"))
 
 
 def test_drum_tiles_play(win):
@@ -850,7 +898,9 @@ def test_emergency_mute_on_faders(win):
     b = d.mute_buttons["Volume camada 1"]
     b.click()
     assert inst.layer_muted(1) and s.value() == before                # o fader fica onde estava
-    assert b.text() == "MUDO" and val.text() == "SEM SOM" and pv.layer_vol_lab.text() == "MUDO"
+    # o M divide a linha com o FX: fica "M" vermelho (o valor embaixo diz SEM SOM e a dica diz MUDO)
+    assert b.isChecked() and b.text() == "M" and "MUDO" in b.toolTip() and "#e5394a" in b.styleSheet()
+    assert val.text() == "SEM SOM" and pv.layer_vol_lab.text() == "MUDO"
     inst.set_layer_volume(1, 100)                                      # mexer no volume não tira o mute
     assert inst.layer_muted(1)
     b.click()
@@ -1022,7 +1072,7 @@ def test_shortcuts_mute_all_and_actions(win, monkeypatch):
     win.mute_banner.click()                                    # clicar na faixa volta o som
     assert not e.muted and not win.mute_banner.isVisible()
     win.shortcut_action("mute_l1")
-    assert inst.layer_muted(1) and win.dock.mute_buttons["Volume camada 1"].text() == "MUDO"
+    assert inst.layer_muted(1) and win.dock.mute_buttons["Volume camada 1"].isChecked()
     win.shortcut_action("mute_l1")
     assert not inst.layer_muted(1)
     win.shortcut_action("tab_bass")
@@ -1033,7 +1083,8 @@ def test_shortcuts_mute_all_and_actions(win, monkeypatch):
     assert win.current_kind() == "vocal"
     win.shortcut_action("mute_vocal")
     v = win.engine.tracks["vocal"].values["track"]
-    assert v["mute"] and win.dock.mute_buttons["vocal"].text() == "MUDO"
+    vm = win.dock.mute_buttons["vocal"]
+    assert v["mute"] and vm.isChecked() and "MUDO" in vm.toolTip()
     win.shortcut_action("mute_vocal")
     assert not v["mute"]
     assert clean_keys({"rec": "F4"})["tab_vocal"] == ""        # F4 já era de outra ação: a aba fica sem tecla
@@ -1317,7 +1368,7 @@ def test_desk_faders_compressor_inverted_and_meters(win, app):
     QTest.mouseRelease(master, Qt.LeftButton, Qt.NoModifier, QPoint(master.width() // 2, master.height() - 2))
     assert master.value() == 0
     # medidores: sobem na hora, descem aos poucos
-    win.dock.update_meters({"master": 1.0, "comp_gr": 10.0})
+    win.dock.update_meters({"master": 1.0, "comp_gr": 15.0})        # escala do Comp.: 0 a 30 dB
     assert master.level == 1.0 and abs(comp.level - 0.5) < 1e-6
     win.dock.update_meters({"master": 0.0, "comp_gr": 0.0})
     assert 0.9 < master.level < 1.0 and 0.4 < comp.level < 0.5
@@ -1515,7 +1566,7 @@ def test_guitar_and_bass_fx_buttons(win, app, fake_plugins):
 
 
 def test_menu_downloads_and_master_plugin(win, app):
-    texts = [a.text() for a in win.main_menu.actions()]
+    texts = [a.text() for a in win.tools_menu.actions() + win.audio_menu.actions()]
     assert "Downloads: timbres e plugins…" in texts and "Plugins no Master (FX)…" in texts
     assert not any("Timbres adicionais" in t for t in texts)
 

@@ -520,7 +520,7 @@ def process_track(src, ch, n, mix, D, BQ, Z, ST, H, OSU, OSD, IR, IRH, CHB, DLB,
 
 @njit(**JIT)
 def mix_soundfont(B, n, mix, synth_out, shim, KBS, ROUTE, to_chain, keys_gain, drums_gain, pad_gain,
-                  keys_shim, pad_shim, EQB, EQZ, EQP, TAP):
+                  keys_shim, pad_shim, EQB, EQZ, EQP, TAP, PADTAP):
     """Soma a saída do FluidSynth (um grupo por canal; ver audio/soundfont.py) e monta o envio do
     Shimmer.
 
@@ -529,6 +529,7 @@ def mix_soundfont(B, n, mix, synth_out, shim, KBS, ROUTE, to_chain, keys_gain, d
     Teclas com to_chain vão para a trilha (mono, passam pelo amplificador), menos as camadas com
     TAP[camada] > 0.5 (cadeia FX ligada): essas vão para KBS também com to_chain, e o motor passa a cadeia
     nelas antes de somar no caminho do amplificador. Retorna o pico do que foi direto para a saída.
+    PADTAP[i]: pad contínuo em mono antes e depois do EQ dele (RTA da aba Equalizador).
     """
     peak = 0.0
     eq_on = EQP[0] > 0.5
@@ -576,6 +577,7 @@ def mix_soundfont(B, n, mix, synth_out, shim, KBS, ROUTE, to_chain, keys_gain, d
         dr *= drums_gain
         pl *= pad_gain
         pr *= pad_gain
+        PADTAP[i, 0] = (pl + pr) * 0.5
         if eq_on:
             for j in range(ns):
                 pl = bq(pl, EQB, EQZ, j)
@@ -584,6 +586,7 @@ def mix_soundfont(B, n, mix, synth_out, shim, KBS, ROUTE, to_chain, keys_gain, d
             sd = (pl - pr) * 0.5 * width
             pl = (m + sd) * eq_gain
             pr = (m - sd) * eq_gain
+        PADTAP[i, 1] = (pl + pr) * 0.5
         send = (pl + pr) * 0.5 * pad_shim
         if to_chain:
             synth_out[i, 0] += keys_mono
@@ -603,12 +606,27 @@ def mix_soundfont(B, n, mix, synth_out, shim, KBS, ROUTE, to_chain, keys_gain, d
 
 LIM_CEIL = 0.9          # teto do limitador da saída (folga de ~1 dB para o conversor)
 LIM_RELEASE_S = 0.3     # tempo para o volume voltar depois de um pico
-# compressor da saída ("nivelador"): segura o acúmulo de notas com o pedal e suaviza a queda ao soltar
-COMP_DETECT_S = 0.02    # janela do detector (média quadrática, ~RMS)
-COMP_ATTACK_S = 0.015   # tempo para abaixar quando o volume sobe
-COMP_RELEASE_S = 0.35   # tempo para voltar quando o volume cai (sem "buraco" ao soltar o pedal)
-COMP_KNEE_DB = 6.0      # joelho suave em volta do limiar
-COMP_MAKEUP_DB = 3.0    # ganho de compensação com o compressor no máximo (modesto)
+# compressor da saída ("nivelador"): segura o acúmulo de notas com o pedal e suaviza a queda ao soltar.
+# Fica ANTES do Master (mix -> compressor -> Master -> limitador): o Master não muda o quanto ele comprime.
+# O caráter (limiar/razão no máximo, ataque, release, joelho, compensação) vem da janela "Compressor da
+# saída" (dsp/outcomp.py grava em lim[6], lim[7] e lim[12..15]); o fader Comp. é a quantidade (lim[3]).
+COMP_DETECT_S = 0.01    # janela do detector (média quadrática, ~RMS)
+COMP_ATTACK_S = 0.010   # padrões (os mesmos de outcomp.DEFAULTS)
+COMP_RELEASE_S = 0.30
+COMP_THR_DB = -38.0     # limiar com a quantidade no máximo
+COMP_RATIO = 6.0        # razão com a quantidade no máximo
+COMP_KNEE_DB = 8.0      # joelho suave em volta do limiar
+COMP_THR_TOP = -10.0    # limiar com a quantidade quase zero (só os picos muito altos)
+# compensação automática: devolve a redução MÉDIA que o compressor está fazendo na música (média de ~2 s,
+# só enquanto há som), então o volume percebido fica onde estava com qualquer caráter (Suave ou Forte) e em
+# qualquer nível; os picos e o acúmulo de notas continuam segurados. Ao ligar, começa pela redução que o
+# caráter configurado faria num sinal típico (COMP_AUTO_REF_DB) em vez de começar do zero.
+COMP_AUTO_REF_DB = -24.0
+COMP_AUTO_AVG_S = 2.0   # janela da média da redução
+COMP_AUTO_GATE = 1e-6   # (-60 dBFS de média quadrática) abaixo disso é silêncio: a média fica parada
+COMP_MAKEUP_MAX = 24.0  # compensação máxima (dB)
+COMP_MAKEUP_S = 0.15    # a compensação muda aos poucos (sem degrau ao mexer no fader)
+LIM_SIZE = 28
 
 
 def _coef(seconds, fs):
@@ -619,23 +637,75 @@ def limiter_state(fs):
     """Estado da saída (guardado entre blocos, sem alocar no callback):
     [0] ganho do limitador, [1] coeficiente de volta do limitador, [2] menor ganho desde a última leitura,
     [3] quantidade do compressor 0..1 (o motor escreve a cada bloco), [4] média quadrática do detector,
-    [5] ganho atual do compressor, [6]/[7]/[8] coeficientes de ataque, release e detector,
-    [9] pico da saída (depois do compressor e do limitador) e [10] menor ganho nos picos (compressor x
-    limitador, sem a compensação) desde a última leitura: medidores do Master e do Compressor (a interface lê
-    e zera, ver AudioEngine.read_output_meter); [11] redução atual do compressor (ganho aplicado sem a
-    compensação, com o mesmo ataque/release do ganho)."""
-    return np.array([1.0, _coef(LIM_RELEASE_S, fs), 1.0, 0.0, 0.0, 1.0,
-                     _coef(COMP_ATTACK_S, fs), _coef(COMP_RELEASE_S, fs), _coef(COMP_DETECT_S, fs), 0.0, 1.0, 1.0])
+    [5] ganho atual do compressor (com a compensação), [6]/[7]/[8] coeficientes de ataque, release e
+    detector, [9] pico da saída (depois do compressor, do Master e do limitador) e [10] menor ganho nos
+    picos (compressor x limitador, sem a compensação) desde a última leitura: medidores do Master e do
+    Compressor (a interface lê e zera, ver AudioEngine.read_output_meter); [11] redução atual do compressor
+    (ganho sem a compensação). Caráter (janela "Compressor da saída"): [12] limiar no máximo (dBFS),
+    [13] razão no máximo, [14] joelho (dB), [15] compensação (< 0 = automática, senão dB no máximo).
+    Estado: [16] compensação atual (dB), [17] redução atual (dB), [21] coeficiente da compensação,
+    [22] redução média (dB, compensação automática), [23] média já iniciada (1/0), [24] coeficiente da média.
+    Medidores da janela do compressor (lidos e zerados por AudioEngine.read_comp_meter): [18] pico da
+    entrada (antes do compressor e do Master), [19] menor ganho do compressor, [20] pico da saída."""
+    s = np.zeros(LIM_SIZE)
+    s[0] = 1.0
+    s[1] = _coef(LIM_RELEASE_S, fs)
+    s[2] = 1.0
+    s[5] = 1.0
+    s[6] = _coef(COMP_ATTACK_S, fs)
+    s[7] = _coef(COMP_RELEASE_S, fs)
+    s[8] = _coef(COMP_DETECT_S, fs)
+    s[10] = 1.0
+    s[11] = 1.0
+    s[12] = COMP_THR_DB
+    s[13] = COMP_RATIO
+    s[14] = COMP_KNEE_DB
+    s[15] = -1.0
+    s[19] = 1.0
+    s[21] = _coef(COMP_MAKEUP_S, fs)
+    s[24] = _coef(COMP_AUTO_AVG_S, fs)
+    return s
+
+
+@njit(**JIT)
+def comp_curve(level_db, thr, slope, knee):
+    """Redução estática (dB) para um nível (dBFS): joelho suave de `knee` dB em volta do limiar."""
+    over = level_db - thr
+    half = 0.5 * knee
+    if knee > 0.0 and -half < over < half:
+        x = over + half
+        return slope * x * x / (2.0 * knee)
+    if over > 0.0:
+        return slope * over
+    return 0.0
+
+
+@njit(**JIT)
+def comp_setting(amt, thr_max, ratio_max, knee, makeup):
+    """(limiar, inclinação, compensação em dB) para a quantidade `amt` 0..1: o limiar desce de
+    COMP_THR_TOP até o da janela (mais depressa no começo do fader) e a razão sobe de 1:1 até a da janela.
+    Compensação automática (makeup < 0): o ponto de partida, a redução que este caráter faz num sinal
+    típico (COMP_AUTO_REF_DB; depois ela acompanha a redução média, ver write_output_lim); manual:
+    makeup x quantidade."""
+    thr = COMP_THR_TOP + (thr_max - COMP_THR_TOP) * math.sqrt(amt)
+    ratio = 1.0 + (max(ratio_max, 1.0) - 1.0) * amt
+    slope = 1.0 - 1.0 / ratio
+    if makeup < 0.0:
+        mk = comp_curve(COMP_AUTO_REF_DB, thr, slope, knee)
+    else:
+        mk = makeup * amt
+    return thr, slope, min(max(mk, 0.0), COMP_MAKEUP_MAX)
 
 
 @njit(**JIT)
 def write_output_lim(mix, n, out, off, master, lim):
-    """Copia a mixagem para o buffer do driver passando pelo compressor e pelo limitador da saída.
+    """Copia a mixagem para o buffer do driver: compressor -> Master -> limitador da saída.
 
-    Compressor (lim[3] = quantidade 0..1; 0 = desligado, o som não muda): detector ~RMS de 20 ms,
-    ataque ~15 ms e release ~350 ms, limiar de -6 a -24 dBFS e razão de 1,5:1 a 4:1 conforme a
-    quantidade, joelho suave e até +3 dB de compensação. Muitas notas presas no pedal somam menos
-    volume, e ao soltar o pedal o volume volta aos poucos em vez de despencar.
+    Compressor (lim[3] = quantidade 0..1; 0 = desligado, o som não muda): detector ~RMS de 10 ms ANTES
+    do Master (o volume do Master não muda o quanto ele comprime), ataque/release da janela, limiar e
+    razão que crescem com a quantidade até os da janela, joelho suave e compensação automática (a redução
+    média de ~2 s: o volume percebido não cai) ou manual. Muitas notas presas no pedal somam menos volume,
+    e ao soltar o pedal o volume volta aos poucos em vez de despencar.
 
     Limitador: quando a soma passa do teto, o ganho cai na hora e volta devagar (~0,3 s): o volume
     abaixa um pouco em vez de a onda ser cortada (cortar cada pico é o que vira chiado/"ruído" no
@@ -650,47 +720,67 @@ def write_output_lim(mix, n, out, off, master, lim):
     catt = lim[6]
     crel = lim[7]
     cdet = lim[8]
-    comp = amt > 0.0 or cg != 1.0
-    thr = -6.0 - 18.0 * amt
-    slope = 1.0 - 1.0 / (1.5 + 2.5 * amt)
-    makeup = COMP_MAKEUP_DB * amt
-    half = 0.5 * COMP_KNEE_DB
-    unmk = 10.0 ** (-makeup / 20.0)        # tira a compensação para medir só a redução
     opk = lim[9]
     tmin = lim[10]
     cr = lim[11]
+    mk = lim[16]
+    env = lim[17]
+    ipk = lim[18]
+    cmin = lim[19]
+    opk2 = lim[20]
+    cmk = lim[21]
+    avg = lim[22]
+    started = lim[23] > 0.5
+    cavg = lim[24]
+    comp = amt > 0.0 or env != 0.0 or mk != 0.0
+    knee = max(lim[14], 0.0)
+    auto = lim[15] < 0.0
+    thr, slope, mk_t = comp_setting(amt, lim[12], lim[13], knee, lim[15])
+    if auto and amt > 0.0 and not started:
+        avg = mk_t                          # ligou agora: começa pela redução típica deste caráter
+        started = True
+    if auto:
+        mk_t = min(avg, COMP_MAKEUP_MAX) if amt > 0.0 else 0.0
     for i in range(n):
         for c in range(nout):
             out[i, c] = 0.0
-        vl = mix[i, 0] * master
-        vr = mix[i, 1] * master
-        if not (abs(vl) < 1e6):            # NaN/inf de algum efeito: silencia esta amostra
-            vl = 0.0
-        if not (abs(vr) < 1e6):
-            vr = 0.0
+        xl = mix[i, 0]
+        xr = mix[i, 1]
+        if not (abs(xl) < 1e6):            # NaN/inf de algum efeito: silencia esta amostra
+            xl = 0.0
+        if not (abs(xr) < 1e6):
+            xr = 0.0
+        a = max(abs(xl), abs(xr))
+        if a > ipk:
+            ipk = a
         if comp:
-            ms += (0.5 * (vl * vl + vr * vr) - ms) * cdet
-            target = 1.0
+            ms += (0.5 * (xl * xl + xr * xr) - ms) * cdet
+            gr = 0.0
             if amt > 0.0:
-                over = 10.0 * math.log10(ms + 1e-12) - thr
-                gr = 0.0
-                if over >= half:
-                    gr = slope * over
-                elif over > -half:
-                    x = over + half
-                    gr = slope * x * x / (2.0 * COMP_KNEE_DB)
-                target = 10.0 ** ((makeup - gr) / 20.0)
-            cg += (target - cg) * (catt if target < cg else crel)
-            if amt <= 0.0 and abs(cg - 1.0) < 1e-5:
-                cg = 1.0                    # desligado e já de volta: passa direto
-            vl *= cg
-            vr *= cg
-            # redução de verdade (o ganho aplicado sem a compensação): suavizada igual ao ganho, então um
-            # estalo curto mostra o que o compressor abaixou, não o alvo instantâneo
-            tr = target * unmk
-            cr += (tr - cr) * (catt if tr < cr else crel)
-            if amt <= 0.0 and abs(cr - 1.0) < 1e-5:
+                gr = comp_curve(10.0 * math.log10(ms + 1e-12), thr, slope, knee)
+            env += (gr - env) * (catt if gr > env else crel)
+            if auto and amt > 0.0:
+                if ms > COMP_AUTO_GATE:     # a média só anda com som (pausa não zera a compensação)
+                    avg += (env - avg) * cavg
+                mk_t = min(avg, COMP_MAKEUP_MAX)
+            mk += (mk_t - mk) * cmk
+            if amt <= 0.0 and abs(env) < 1e-4 and abs(mk) < 1e-4:
+                env = 0.0                   # desligado e já de volta: passa direto
+                mk = 0.0
+                avg = 0.0
+                started = False
+                cg = 1.0
                 cr = 1.0
+                comp = False
+            else:
+                cg = 10.0 ** ((mk - env) / 20.0)
+                cr = 10.0 ** (-env / 20.0)  # redução de verdade (sem a compensação), com ataque/release
+                xl *= cg
+                xr *= cg
+            if cr < cmin:
+                cmin = cr
+        vl = xl * master
+        vr = xr * master
         a = max(abs(vl), abs(vr))
         if a * g > LIM_CEIL:
             g = LIM_CEIL / a
@@ -701,7 +791,7 @@ def write_output_lim(mix, n, out, off, master, lim):
         if g < gmin:
             gmin = g
         # redução total nos picos (compressor x limitador): o que o fader Compressor mostra
-        tot = g * cr if comp else g
+        tot = g * cr
         if tot < tmin:
             tmin = tot
         vl *= g
@@ -709,6 +799,8 @@ def write_output_lim(mix, n, out, off, master, lim):
         a = max(abs(vl), abs(vr))
         if a > opk:
             opk = a
+        if a > opk2:
+            opk2 = a
         if off < nout:
             out[i, off] = vl
         if off + 1 < nout:
@@ -722,12 +814,19 @@ def write_output_lim(mix, n, out, off, master, lim):
     lim[9] = opk
     lim[10] = tmin
     lim[11] = cr
+    lim[16] = mk
+    lim[17] = env
+    lim[18] = ipk
+    lim[19] = cmin
+    lim[20] = opk2
+    lim[22] = avg
+    lim[23] = 1.0 if started else 0.0
 
 
 @njit(**JIT)
 def write_output(mix, n, out, off, master):
     """write_output_lim sem guardar o estado entre blocos (testes e aquecimento; compressor desligado)."""
-    lim = np.zeros(12)
+    lim = np.zeros(LIM_SIZE)
     lim[0] = 1.0
     lim[1] = 1.0 - math.exp(-1.0 / (LIM_RELEASE_S * 48000.0))
     lim[2] = 1.0
@@ -737,6 +836,13 @@ def write_output(mix, n, out, off, master):
     lim[8] = 1.0 - math.exp(-1.0 / (COMP_DETECT_S * 48000.0))
     lim[10] = 1.0
     lim[11] = 1.0
+    lim[12] = COMP_THR_DB
+    lim[13] = COMP_RATIO
+    lim[14] = COMP_KNEE_DB
+    lim[15] = -1.0
+    lim[19] = 1.0
+    lim[21] = 1.0 - math.exp(-1.0 / (COMP_MAKEUP_S * 48000.0))
+    lim[24] = 1.0 - math.exp(-1.0 / (COMP_AUTO_AVG_S * 48000.0))
     write_output_lim(mix, n, out, off, master, lim)
 
 
@@ -1056,7 +1162,9 @@ def warmup(fs=48000.0):
     for chain in (True, False):
         mix_soundfont(np.zeros((48, n), dtype=np.float32), n, mix, so, sh, kbs, route, chain, 1.0, 1.0, 1.0,
                       0.5, 0.5, np.zeros((14, 5)), np.zeros((14, 2)), np.array([1.0, 1.0, 1.0]),
-                      np.array([0.0, 1.0, 0.0, 0.0]))
+                      np.array([0.0, 1.0, 0.0, 0.0]), np.zeros((n, 2)))
+    from .channeleq import process_eq
+    process_eq(np.zeros((n, 2)), n, np.zeros((14, 5)), np.zeros((14, 2)))
     from .keysfx import warmup as warmup_keysfx
     from .worship import warmup as warmup_worship
 

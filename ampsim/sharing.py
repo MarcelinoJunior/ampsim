@@ -17,6 +17,7 @@ import os
 import zlib
 
 from .audio.vst import clean_chain, clean_plugin, is_local, portable_ref, resolve_ref, valid_state
+from .dsp.channeleq import clean_ch_eq
 from .dsp.padeq import DEFAULT_PAD_EQ, clean_pad_eq
 from .dsp.synth import default_synth_values
 from .dsp.track import default_values
@@ -207,8 +208,8 @@ def sanitize_synth(values):
 
 
 SOUND_STATE_KEYS = ("keys", "ready", "pad_preset", "pad_sounds", "pad_keys", "cont_sound",
-                    "levels", "fx", "layer_fx", "extra_layers", "pad_eq", "bpm", "layer_chains")
-# a FX do Master (como o Compressor) é da saída: fica só na sessão (Instruments.get_state)
+                    "levels", "fx", "layer_fx", "extra_layers", "pad_eq", "layer_eq", "bpm", "layer_chains")
+# a FX e o EQ do Master (como o Compressor) são da saída: ficam só na sessão (Instruments.get_state)
 # níveis da saída (como o master): ficam na sessão, mas presets, cenas e músicas não levam nem mudam
 OUTPUT_LEVELS = ("comp",)
 
@@ -246,6 +247,8 @@ def sanitize_instruments(st, current):
 
     if isinstance(st.get("layer_fx"), list):
         out["layer_fx"] = [clean_fx(d) if isinstance(d, dict) else {} for d in st["layer_fx"][:MAX_LAYERS]]
+    if isinstance(st.get("layer_eq"), list):
+        out["layer_eq"] = [clean_ch_eq(d) for d in st["layer_eq"][:MAX_LAYERS]]
     if isinstance(st.get("extra_layers"), list):
         out["extra_layers"] = [x for x in (clean_layer(d) for d in st["extra_layers"][:MAX_LAYERS - 2]) if x]
     elif "keys" in out:

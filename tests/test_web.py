@@ -1235,7 +1235,7 @@ def test_vu_messages_only_for_the_faders_screen(win, app):
             got.append(m)
         assert m["t"] != "estado"                         # nada de estado por causa do medidor
     assert got and abs(got[-1]["m"] - round((20 * np.log10(0.5) + 60) / 60, 2)) < 0.011
-    assert abs(got[-1]["c"] - 0.3) < 0.011
+    assert abs(got[-1]["c"] - 0.2) < 0.011                    # 6 dB numa escala de 30 dB (a mesma da mesa)
     other = []
     end = time.monotonic() + 0.3
     while time.monotonic() < end:

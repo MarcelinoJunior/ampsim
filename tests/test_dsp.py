@@ -448,10 +448,12 @@ def test_compressor_meter_shows_applied_reduction_and_limiter():
     t = np.arange(fs // 2) / fs
     burst = np.where((t > 0.2) & (t < 0.21), 0.6, 0.01) * np.sin(2 * np.pi * 220 * t)   # estalo de 10 ms
     _, lim = _run_output(burst, 1.0)
-    shown = -20 * np.log10(lim[10])
-    # alvo instantâneo para um seno de pico 0.6 (~-7.4 dBFS RMS) com limiar -24 e razão 4:1
-    target = 0.75 * (20 * np.log10(0.6 / np.sqrt(2)) + 24)
-    assert 0.5 < shown < target - 3.0, (shown, target)        # o ataque de 15 ms não deixa chegar no alvo
+    shown = -20 * np.log10(lim[19])                            # só o compressor (a janela dele)
+    # alvo instantâneo para um seno de pico 0.6 (~-7.4 dBFS RMS) com o padrão (limiar -38, razão 6:1)
+    from ampsim.dsp.kernels import COMP_KNEE_DB, COMP_RATIO, COMP_THR_DB, comp_curve
+    target = comp_curve(20 * np.log10(0.6 / np.sqrt(2)), COMP_THR_DB, 1 - 1 / COMP_RATIO, COMP_KNEE_DB)
+    assert 0.5 < shown < target - 3.0, (shown, target)        # o ataque de 10 ms não deixa chegar no alvo
+    assert -20 * np.log10(lim[10]) >= shown - 1e-9             # a mesa mostra compressor x limitador
     # Compressor em 0, sinal passando do teto: o limitador segura e o medidor mostra
     loud = 2.0 * np.sin(2 * np.pi * 220 * t)
     out, lim = _run_output(loud, 0.0)

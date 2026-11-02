@@ -1,4 +1,4 @@
-"""Efeitos das teclas (saída estéreo do FluidSynth): Drive -> Rotação (Leslie) -> Delay.
+"""Efeitos das teclas (saída estéreo do FluidSynth): Drive (com Tom) -> Rotação (Leslie) -> Delay (com Tom).
 
 Rodam no callback de áudio, em Numba, sem alocação.
 """
@@ -12,15 +12,18 @@ TWO_PI = 2.0 * math.pi
 
 # parâmetros (KP)
 K_DRV_ON, K_DRV, K_ROT_ON, K_ROT_FAST, K_ROT_MIX, K_DL_ON, K_DL_TIME, K_DL_FB, K_DL_MIX, \
-    K_DL_DAMP, K_DL_PING, K_ROT_HZ = range(12)
+    K_DL_DAMP, K_DL_PING, K_ROT_HZ, K_DRV_TONE = range(13)
 KP_SIZE = 16
 # estado (KS)
-S_HSPD, S_DSPD, S_HPH, S_DPH, S_XLP, S_RPOS, S_DPOS, S_DLPL, S_DLPR = range(9)
+S_HSPD, S_DSPD, S_HPH, S_DPH, S_XLP, S_RPOS, S_DPOS, S_DLPL, S_DLPR, S_DTL, S_DTR = range(11)
 KS_SIZE = 16
 ROT_BUF = 2048            # buffer do Doppler da corneta (potência de 2)
 HORN_SLOW, HORN_FAST = 0.8, 6.8      # Hz (padrões de Lenta / Rápida)
 DRUM_RATIO = 0.87                    # o tambor gira um pouco mais devagar que a corneta
 ROT_MULTS = (0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0)   # voltas por tempo quando segue o BPM
+DRIVE_TONE_OPEN = 12000.0            # Tom do drive no máximo (Hz): daí para cima o filtro sai do caminho
+DRIVE_TONE_RANGE = (1500.0, DRIVE_TONE_OPEN)
+DELAY_TONE_RANGE = (1500.0, 12000.0)     # Tom das repetições do delay (corte dos agudos, Hz)
 
 
 def rotation_hz(fx, bpm):
@@ -42,9 +45,21 @@ def process_keys_fx(KB, n, KP, KS, DB, RB, fs):
     if KP[K_DRV_ON] > 0.5 and KP[K_DRV] > 0.0:
         g = 1.0 + KP[K_DRV] * 14.0
         comp = 1.0 / math.sqrt(g)
-        for i in range(n):
-            KB[i, 0] = math.tanh(KB[i, 0] * g) * comp
-            KB[i, 1] = math.tanh(KB[i, 1] * g) * comp
+        tc = KP[K_DRV_TONE]                       # Tom: passa-baixa depois da saturação (0 = aberto)
+        if tc > 0.0:
+            tl = KS[S_DTL]
+            tr = KS[S_DTR]
+            for i in range(n):
+                tl += (math.tanh(KB[i, 0] * g) * comp - tl) * tc
+                tr += (math.tanh(KB[i, 1] * g) * comp - tr) * tc
+                KB[i, 0] = tl
+                KB[i, 1] = tr
+            KS[S_DTL] = tl if abs(tl) > 1e-15 else 0.0
+            KS[S_DTR] = tr if abs(tr) > 1e-15 else 0.0
+        else:
+            for i in range(n):
+                KB[i, 0] = math.tanh(KB[i, 0] * g) * comp
+                KB[i, 1] = math.tanh(KB[i, 1] * g) * comp
     # ---------------------------------------------------------------- rotação (Leslie)
     if KP[K_ROT_ON] > 0.5:
         h_tgt = KP[K_ROT_HZ]
@@ -182,6 +197,8 @@ class KeysFX:
         KP, fs = self.KP, self.fs
         KP[K_DRV_ON] = 1.0 if fx["drive_on"] else 0.0
         KP[K_DRV] = fx["drive"] / 100.0
+        tone = float(fx.get("drive_tone", DRIVE_TONE_OPEN))
+        KP[K_DRV_TONE] = 0.0 if tone >= DRIVE_TONE_OPEN else 1.0 - math.exp(-2.0 * math.pi * max(tone, 200.0) / fs)
         KP[K_ROT_ON] = 1.0 if fx["rot_on"] else 0.0
         KP[K_ROT_FAST] = 1.0 if fx["rot_fast"] else 0.0
         KP[K_ROT_MIX] = fx["rot_mix"] / 100.0
@@ -196,7 +213,8 @@ class KeysFX:
         KP[K_DL_TIME] = min(ms * delay_mult, 2000.0) / 1000.0 * fs
         KP[K_DL_FB] = fx["delay_fb"] / 100.0 * 0.9
         KP[K_DL_MIX] = fx["delay_mix"] / 100.0
-        KP[K_DL_DAMP] = 1.0 - math.exp(-2.0 * math.pi * 4500.0 / fs)
+        tone = min(max(float(fx.get("delay_tone", 4500.0)), 200.0), 0.45 * fs)
+        KP[K_DL_DAMP] = 1.0 - math.exp(-2.0 * math.pi * tone / fs)
         KP[K_DL_PING] = 1.0 if fx.get("delay_ping", True) else 0.0
 
     def process(self, n):
@@ -208,5 +226,8 @@ def warmup(fs=48000.0):
     k.configure(dict(drive_on=True, drive=40, rot_on=True, rot_fast=True, rot_mix=100, delay_on=True,
                      delay_ms=300, delay_fb=40, delay_mix=30), 100)
     k.KB[:, :] = 0.1
+    k.process(64)
+    k.configure(dict(drive_on=True, drive=40, drive_tone=3000, rot_on=False, rot_fast=False, rot_mix=100,
+                     delay_on=False, delay_ms=300, delay_fb=40, delay_mix=30), 100)
     k.process(64)
     add_stereo(np.zeros((64, 2)), k.KB, 64)

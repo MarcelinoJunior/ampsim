@@ -15,7 +15,7 @@ from .theme import C
 CAP_W, CAP_H = 30, 12
 SLOT_W = 10
 DECAY = 0.03                 # quanto o medidor cai por atualização (~33 ms): mesma retenção do Meter
-GR_MAX_DB = 20.0             # redução do compressor que enche o trilho
+GR_MAX_DB = 30.0             # redução do compressor que enche o trilho (PC, janela e celular)
 
 
 def level_from_peak(peak):

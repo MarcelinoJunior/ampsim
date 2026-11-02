@@ -413,6 +413,9 @@ class VocalPage(QWidget):
         self._style_buttons()
         self.curve.sync(force=True)
         self._update_warning()
+        sync = getattr(self.window(), "sync_effect_windows", None)
+        if sync is not None:
+            sync()                          # a janela "Vocal — efeitos" da mesa acompanha
 
     def _update_warning(self):
         e = self.engine
@@ -443,6 +446,7 @@ class VocalPage(QWidget):
         t = self.track()
         pin, pout = t.meters()
         gr, ds, gate_open, clip = t.dyn_meters()
+        self.last_dyn = (gr, ds)        # a janela "Vocal — efeitos" da mesa mostra os mesmos números
         self.m_in.push(pin)
         self.m_out.push(pout)
         now = time.monotonic()

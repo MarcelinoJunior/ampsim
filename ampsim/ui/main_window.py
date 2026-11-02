@@ -27,7 +27,7 @@ from .shortcuts import Shortcuts, ShortcutsDialog
 from ..presets import DEFAULT_PRESET, FACTORY
 from ..sharing import sound_state
 from .audio_dialog import AudioDialog
-from .dock import BottomDock
+from .dock import TABS as DOCK_TABS, BottomDock
 from .docks import DockManager
 from .file_menu import FileMenu
 from .icons import icon
@@ -181,9 +181,10 @@ class MainWindow(QMainWindow):
         self.panels = DockManager(self)
 
         self.file_menu = FileMenu(self)
-        self.main_menu = self._build_main_menu()
-        self.topbar.set_menu(self.file_menu, self.main_menu)
         self._build_menu_bar()
+        self._midi_menu = QMenu(self)
+        self._midi_menu.aboutToShow.connect(self._midi_btn_menu)
+        self.topbar.midi_btn.setMenu(self._midi_menu)
         self.topbar.pageRequested.connect(self.tabs.setCurrentIndex)
         self.topbar.powerToggled.connect(self.toggle_power)
         self.topbar.audioSettings.connect(self.open_audio_dialog)
@@ -201,7 +202,7 @@ class MainWindow(QMainWindow):
         self.bank.requestDelete.connect(self._bank_delete)
         self.bank.requestPart.connect(self.load_part)
         self.dock.collapsedChanged.connect(self._dock_collapsed)
-        self.dock.rescan.clicked.connect(lambda *_: (self._reload_midi(), self.reopen_midi("botão ↻")))
+        self.dock.rescan.clicked.connect(lambda *_: self._rescan_midi())
         self.dock.midi_combo.activated.connect(lambda _: self._open_midi(self.dock.midi_combo.currentText()))
         self.dock.kbd_enable.toggled.connect(self._kbd_toggled)
         self.dock.device.addItems(DEVICES)
@@ -251,7 +252,9 @@ class MainWindow(QMainWindow):
         self.tabs.aboutToChange.connect(self._before_tab)
         self.tabs.currentChanged.connect(self._tab_changed)
         self.midi = winmm.MidiInput(inst.handle_midi) if winmm.available else None
-        self._midi_lost = None              # teclado que sumiu e deve ser religado quando voltar
+        self._midi_lost = None              # teclado que sumiu (ou está em uso) e deve ser religado sozinho
+        self._midi_off = False              # o usuário escolheu "(nenhum)": não conecta sozinho ao abrir
+        self._midi_busy_told = None         # já avisou que este teclado está em uso por outro programa
 
         self.shortcuts = Shortcuts(self)
         self._want_audio = False            # o usuário quer o áudio ligado (para religar se cair)
@@ -336,47 +339,39 @@ class MainWindow(QMainWindow):
         self._sync_ready_combo()
 
     def _build_menu_bar(self):
-        """Arquivo: o mesmo do botão Arquivo e do menu ☰. Exibir: subjanelas, travar e layout padrão."""
-        arq = self.menu_bar.addMenu("&Arquivo")
-        seen = set()
-        for group in (self.file_menu.actions(), [None], self.main_menu.actions()):
-            for a in group:
-                if a is None or a.isSeparator():
-                    acts = arq.actions()
-                    if acts and not acts[-1].isSeparator():
-                        arq.addSeparator()          # sem separador repetido nem no começo
-                    continue
-                if a.menu() is not None and a.menu().title() == "Arquivo":
-                    continue                            # o ☰ repete o Arquivo num submenu
-                key = a.text().replace("&", "").strip()
-                if key in seen:
-                    continue                            # o ☰ e o botão Arquivo têm itens iguais ("Sobre…")
-                seen.add(key)
-                arq.addAction(a)
-        while arq.actions() and arq.actions()[-1].isSeparator():
-            arq.removeAction(arq.actions()[-1])
+        """Todos os menus no canto de cima à esquerda (não há mais botão Arquivo nem ☰ na barra):
+        Arquivo (cenas/presets e Sair), Exibir (subjanelas e barra de baixo), Áudio, Ferramentas e Ajuda."""
+        fm = self.file_menu
+        fm.setTitle("&Arquivo")
+        fm.addSeparator()
+        fm.addAction(icon("close", C["text"], 14), "Sair (salva a sessão)", self.close)
+        self.menu_bar.addMenu(fm)
+
         self.view_menu = self.menu_bar.addMenu("&Exibir")
+        bar = self.view_menu.addMenu("Barra de baixo")
+        for i, (title, ic) in enumerate(DOCK_TABS):
+            bar.addAction(icon(ic, C["text"], 14), title, lambda *_, i=i: self.dock.show_tab(i))
+        self.view_menu.addSeparator()
         self.panels.build_menu(self.view_menu)
 
-    def _build_main_menu(self):
-        m = QMenu(self)
+        self.audio_menu = m = self.menu_bar.addMenu("Á&udio")
         m.addAction(icon("gear", C["text"], 14), "Placa de som e driver…", self.open_audio_dialog)
         m.addAction(icon("power", C["text"], 14), "Ligar / desligar áudio",
                     lambda: self.toggle_power(not self.engine.running))
+        m.addAction(icon("midi", C["text"], 14), "Teclado / controlador MIDI…", lambda: self.dock.show_tab(2))
         m.addSeparator()
-        fm = m.addMenu(icon("folder", C["text"], 14), "Arquivo")
-        for a in self.file_menu.actions():
-            fm.addAction(a)
-        m.addAction(icon("midi", C["text"], 14), "MIDI / Controlador", lambda: self.dock.show_tab(2))
-        m.addAction(icon("mixer", C["text"], 14), "Faders / Pads", lambda: self.dock.show_tab(1))
-        m.addAction(icon("tap", C["text"], 14), "Teclas de atalho…", self.open_shortcuts)
-        m.addAction(icon("download", C["text"], 14), "Downloads: timbres e plugins…", lambda: self.open_packs())
         m.addAction(icon("eq", C["text"], 14), "Plugins no Master (FX)…", lambda: self.open_master_plugin())
         m.addAction(icon("stop", C["text"], 14), "Pânico (soltar todas as notas)", self.panic)
+
+        self.tools_menu = m = self.menu_bar.addMenu("&Ferramentas")
+        m.addAction(icon("download", C["text"], 14), "Downloads: timbres e plugins…", lambda: self.open_packs())
+        m.addAction(icon("globe", C["text"], 14), "Tela remota (Webserver)…", lambda: self.open_webserver())
+
+        self.help_menu = m = self.menu_bar.addMenu("A&juda")
+        m.addAction(icon("tap", C["text"], 14), "Teclas de atalho…", self.open_shortcuts)
+        m.addAction(icon("refresh", C["text"], 14), "Procurar atualização…", lambda: self.check_updates(manual=True))
         m.addSeparator()
         m.addAction(icon("info", C["text"], 14), "Sobre o AmpSim…", lambda: self.show_about())
-        m.addAction(icon("close", C["text"], 14), "Sair (salva a sessão)", self.close)
-        return m
 
     # ------------------------------------------------------------------ navegação
     def current_kind(self):
@@ -523,14 +518,7 @@ class MainWindow(QMainWindow):
                          "Rotação/Drive/Delay. O painel de cada plugin (⚙) abre numa janela própria.")
 
                 def note_fn(n=arg):
-                    if inst.synth_layer_index() == n - 1:
-                        return ("Timbre do synth AmpSim: os plugins recebem o synth em mono e o resultado "
-                                "volta em mono para a trilha das teclas.")
-                    pads = e.tracks["pads"].values["track"]
-                    if pads.get("use_amp", True) and pads.get("on", True):
-                        return ("Com “Amp e efeitos” ligado nas teclas, os plugins entram antes do "
-                                "amplificador, em mono (Rotação/Drive/Delay da camada ficam de fora).")
-                    return ""
+                    return self.layer_fx_note(n)
             elif kind == "master":
                 get = (lambda: e.master_chain)
                 title = "Plugins — Master"
@@ -565,11 +553,60 @@ class MainWindow(QMainWindow):
         dlg.activateWindow()
         return dlg
 
+    def layer_fx_note(self, n):
+        """Aviso da cadeia de plugins da camada n (synth AmpSim em mono, teclas pelo amplificador)."""
+        e, inst = self.engine, self.inst
+        if inst.synth_layer_index() == n - 1:
+            return ("Timbre do synth AmpSim: os plugins recebem o synth em mono e o resultado "
+                    "volta em mono para a trilha das teclas.")
+        pads = e.tracks["pads"].values["track"]
+        if pads.get("use_amp", True) and pads.get("on", True):
+            return ("Com “Amp e efeitos” ligado nas teclas, os plugins entram antes do "
+                    "amplificador, em mono (Rotação/Drive/Delay da camada ficam de fora).")
+        return ""
+
+    def open_effect(self, kind, arg=None):
+        """Janelas dos botões FX da mesa (ui/fx_windows.py; não modal, uma por tipo): "comp" (Compressor
+        da saída), "layer" (arg = camada 1-4: Efeitos — Layer N), "delay", "drive", "reverb" (efeitos das
+        teclas) e "vocal" (Vocal — efeitos). -> a janela."""
+        from . import fx_windows as FW
+        wins = self.__dict__.setdefault("_effect_windows", {})
+        key = (kind, arg)
+        dlg = wins.get(key)
+        if dlg is None:
+            if kind == "comp":
+                dlg = FW.OutputCompWindow(self)
+            elif kind == "layer":
+                dlg = FW.LayerFxWindow(self, int(arg))
+            elif kind == "vocal":
+                dlg = FW.VocalFxWindow(self)
+            else:
+                dlg = FW.KeysFxWindow(self, kind)
+            wins[key] = dlg
+        dlg.sync()
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        return dlg
+
+    def effect_windows(self):
+        return list(self.__dict__.get("_effect_windows", {}).values())
+
+    def sync_effect_windows(self):
+        """Algo mudou no painel Instrumento / Layer, na aba Vocal ou nos faders: as janelas abertas acompanham."""
+        for dlg in self.effect_windows():
+            if dlg.isVisible() and dlg.signature() != dlg._sig:
+                dlg.sync()
+
     def refresh_plugins(self):
         """Plugins instalados/removidos (tela de downloads): recarrega as listas das janelas FX e dos
         seletores de amp de Guitarra/Baixo."""
         for dlg in self.__dict__.get("_fx_windows", {}).values():
             dlg.refresh_lists()
+        for dlg in self.effect_windows():
+            plugins = getattr(dlg, "plugins", None)
+            if plugins is not None:
+                plugins.refresh_lists()
         for page in self.track_pages.values():
             amp = getattr(page, "rig", None)
             if amp is not None and hasattr(amp, "_fill_selector"):
@@ -891,12 +928,60 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ MIDI
     def _reload_midi(self):
         combo = self.dock.midi_combo
-        current = self.midi.name if self.midi else None
+        current = (self.midi.name or self._midi_lost) if self.midi else None
         combo.clear()
         combo.addItem(NO_MIDI)
         combo.addItems(winmm.list_inputs())
         if current:
             combo.setCurrentText(current)
+        self._update_midi_btn()
+
+    def _update_midi_btn(self):
+        """Botão MIDI da barra de cima: o teclado em uso (verde), em uso por outro programa (amarelo) ou nenhum,
+        e na dica quantos controles dele estão mapeados."""
+        name = self.midi.name if self.midi else None
+        if name:
+            m = self.inst.mapping
+            n = (sum(k is not None for k in m["knobs"] + m["pads"] + m["pads_b"] + m["buttons"])
+                 + len(self.inst.free_map))
+            tip = (f"Teclado MIDI: {name}\nConectado · {n} controle(s) mapeado(s)" if n else
+                   f"Teclado MIDI: {name}\nConectado · nenhum controle mapeado ainda (as teclas tocam)")
+            self.topbar.set_midi("ok", name, tip + "\nClique: trocar de teclado, procurar de novo ou mapear")
+        elif self._midi_lost:
+            self.topbar.set_midi("busy", self._midi_lost,
+                                 f"Teclado MIDI: {self._midi_lost}\nEm uso por outro programa ou desligado: "
+                                 "o AmpSim conecta sozinho quando ele ficar livre")
+        else:
+            self.topbar.set_midi("off", "", "Nenhum teclado MIDI conectado\nClique para escolher ou procurar")
+
+    def _midi_btn_menu(self):
+        """Menu do botão MIDI da barra de cima: os teclados que o Windows enxerga, procurar e mapear."""
+        m = self._midi_menu
+        m.clear()
+        current = (self.midi.name or self._midi_lost) if self.midi else None
+        m.addSection("Teclado / controlador MIDI")
+        inputs = winmm.list_inputs()
+        if not inputs:
+            m.addAction("Nenhum teclado ligado ao PC (confira o cabo USB)").setEnabled(False)
+        for name in inputs + [NO_MIDI]:
+            a = m.addAction(name, lambda n=name: self._choose_midi(n))
+            a.setCheckable(True)
+            a.setChecked(name == current or (name == NO_MIDI and not current))
+        m.addSeparator()
+        m.addAction(icon("refresh", C["text"], 14), "Procurar teclados de novo", self._rescan_midi)
+        a = m.addAction(icon("midi", C["text"], 14), "Mapear meu controlador…", self._learn_from_top)
+        a.setEnabled(bool(self.midi and self.midi.name))
+        m.addAction("Abrir a aba MIDI / Controlador", lambda: self.dock.show_tab(2))
+
+    def _choose_midi(self, name):
+        self.dock.midi_combo.setCurrentText(name)
+        self._open_midi(name)
+        self._update_midi_btn()
+
+    def _learn_from_top(self):
+        self.dock.show_tab(2)
+        if not self.inst.learn_steps:
+            self.inst.start_learning()
 
     def reopen_midi(self, why):
         """Fecha e abre de novo o teclado MIDI atual. Quando o USB do teclado reinicia (o áudio cai e
@@ -916,31 +1001,66 @@ class MainWindow(QMainWindow):
         self.dock.log_midi(f"Teclado MIDI religado ({why}): {name}")
         return True
 
-    def _open_midi(self, name):
-        if self.midi is None:
+    def _rescan_midi(self):
+        """Botão ↻: religa o teclado atual; sem nenhum aberto, usa o da lista (ou o primeiro que houver)."""
+        self._reload_midi()
+        if self.reopen_midi("botão ↻"):
             return
+        inputs = winmm.list_inputs()
+        name = self.dock.midi_combo.currentText()
+        if name not in inputs:
+            name = inputs[0] if inputs else None
+        if name and not (self.midi and self.midi.name):
+            self._open_midi(name, why="botão ↻")
+
+    def _tell_midi_busy(self, name):
+        if self._midi_busy_told != name:              # uma vez só: o AmpSim continua tentando a cada 2 s
+            self._midi_busy_told = name
+            self.notify(f"Teclado MIDI “{name}” em uso por outro programa (outro AmpSim aberto?). "
+                        "Feche o outro: o AmpSim conecta sozinho.", 12000)
+        self.dock.log_midi(f"Teclado MIDI em uso por outro programa: {name} (tentando de novo)")
+
+    def _open_midi(self, name, why=None):
+        """Abre o teclado `name`. why=None: escolhido na lista Entrada MIDI; why="ao abrir"/"conectado"/...:
+        automático, com aviso no balão (como a placa de som conectada). Teclado em uso por outro programa:
+        avisa uma vez e check_new_devices tenta de novo sozinho. -> True se abriu"""
+        if self.midi is None:
+            return False
         self._midi_lost = None
         self.midi.close()
-        if name and name != NO_MIDI:
-            try:
-                self.midi.open(name)
-            except RuntimeError as exc:
+        if not name or name == NO_MIDI:
+            self._midi_off = True
+            return False
+        self._midi_off = False
+        try:
+            self.midi.open(name)
+        except RuntimeError as exc:
+            if name in winmm.list_inputs():           # aparece no Windows, mas outro programa está usando
+                self._midi_lost = name
+                self._tell_midi_busy(name)
+            elif why is None:
                 QMessageBox.warning(self, "MIDI", str(exc))
-                self.dock.midi_combo.setCurrentText(NO_MIDI)
-                return
-            status = self.inst.use_midi_device(name)      # cada controlador com o próprio mapeamento
-            self.refresh_sounds()
-            if status == "restaurado":
-                self.dock.log_midi(f"Mapeamento de “{name}” de volta (pads, knobs e botões dele)")
-            elif status == "novo":
-                self.dock.log_midi(f"“{name}”: controlador novo, mapeamento padrão")
-                if QMessageBox.question(
-                        self, "Controlador novo",
-                        f"“{name}” ainda não foi mapeado.\n\nOs mapeamentos do controlador anterior não valem "
-                        "para ele (eles voltam quando você usar o anterior de novo).\n\n"
-                        "Mapear os pads, knobs e botões deste agora?") == QMessageBox.Yes:
-                    self.dock.show_tab(2)
-                    self.inst.start_learning()
+            self._reload_midi()
+            return False
+        self._midi_busy_told = None
+        self._reload_midi()
+        if why:
+            self.notify(f"Teclado MIDI conectado ({why}): {name}. Já pode tocar.")
+            self.dock.log_midi(f"Teclado MIDI conectado ({why}): {name}")
+        status = self.inst.use_midi_device(name)          # cada controlador com o próprio mapeamento
+        self.refresh_sounds()
+        if status == "restaurado":
+            self.dock.log_midi(f"Mapeamento de “{name}” de volta (pads, knobs e botões dele)")
+        elif status == "novo":
+            self.dock.log_midi(f"“{name}”: controlador novo, mapeamento padrão")
+            if QMessageBox.question(
+                    self, "Controlador novo",
+                    f"“{name}” ainda não foi mapeado.\n\nOs mapeamentos do controlador anterior não valem "
+                    "para ele (eles voltam quando você usar o anterior de novo).\n\n"
+                    "Mapear os pads, knobs e botões deste agora?") == QMessageBox.Yes:
+                self.dock.show_tab(2)
+                self.inst.start_learning()
+        return True
 
     # ------------------------------------------------------------------ atualização (GitHub)
     def _show_version(self, extra=""):
@@ -1021,6 +1141,8 @@ class MainWindow(QMainWindow):
         cmd, cwd = updater.restart_command()
         flags = 0x00000008 if hasattr(subprocess, "STARTUPINFO") else 0     # DETACHED_PROCESS
         self.close()
+        if getattr(self, "instance_server", None) is not None:
+            self.instance_server.close()            # o AmpSim novo não pode achar este ainda aberto
         subprocess.Popen(cmd, cwd=cwd, creationflags=flags, close_fds=True)
         QApplication.quit()
 
@@ -1037,15 +1159,13 @@ class MainWindow(QMainWindow):
             self.dock.log_midi(f"Teclado MIDI desconectado: {current}")
             self.flash_status(f"Teclado MIDI desconectado: {current}")
         elif self._midi_lost and self._midi_lost in self.watcher.midis:
-            if self.reopen_midi("voltou"):
-                self.flash_status(f"Teclado MIDI de volta: {self.midi.name}")
+            self._open_midi(self._midi_lost, why="voltou")   # em uso por outro programa: tenta de novo
+        self._update_midi_btn()                             # também a dica com os controles mapeados
         if new_midis:
             self._reload_midi()
             current = self.midi.name if self.midi else None
             if self.midi is not None and not current:      # nenhum teclado aberto: usa o novo
-                self.dock.midi_combo.setCurrentText(new_midis[0])
-                self._open_midi(new_midis[0])
-                self.flash_status(f"Teclado MIDI conectado: {new_midis[0]}")
+                self._open_midi(new_midis[0], why="conectado")
         for name in new_outs:
             if name in self._declined_outputs or name == self.engine.config.output_device:
                 continue
@@ -1175,6 +1295,16 @@ class MainWindow(QMainWindow):
         self.topbar.info2.setToolTip(text)
         QTimer.singleShot(ms, self._update_status)
 
+    def bring_to_front(self):
+        """Alguém abriu o AmpSim de novo (ver single_instance): mostra esta janela em vez de abrir outra."""
+        if self.isMinimized():
+            self.showNormal()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.notify("O AmpSim já está aberto: é esta janela (dois abertos brigariam pelo teclado MIDI e "
+                    "pela placa de som)")
+
     def notify(self, text, ms=9000):
         """Aviso que precisa ser lido inteiro: balão por cima da janela (some sozinho ou com um clique) e a
         mesma frase na linha de status."""
@@ -1300,6 +1430,7 @@ class MainWindow(QMainWindow):
             e.synth.load_state(st["synth"])
         master = st.get("master_db", 0.0)
         self.set_master_db(master if isinstance(master, (int, float)) and not isinstance(master, bool) else 0.0)
+        e.set_comp_settings(outcomp_clean(_as_dict(st.get("output_comp"))))   # caráter do compressor da saída
         kb = _as_dict(st.get("keyboard"))
         self.kbd.octave = _int_in(kb.get("octave"), 0, 8, 4)
         self.kbd.velocity = _int_in(kb.get("velocity"), 1, 127, 100)
@@ -1316,15 +1447,26 @@ class MainWindow(QMainWindow):
         if isinstance(ui.get("dock_tab"), int) and 0 <= ui["dock_tab"] < 4:
             self.dock.stack.setCurrentIndex(ui["dock_tab"])
         self.pad_view.user_preset = ui.get("keys_user", "") if isinstance(ui.get("keys_user"), str) else ""
+        self.dock.eq_panel.refresh_targets()
+        self.dock.eq_panel.load_state(ui.get("eq_tab"))
         self.panels.restore(ui.get("janela"))           # subjanelas: posição, tamanho, visíveis e travadas
         tab = st.get("tab", 2)
         self.tabs.setCurrentIndex(tab if _int_in(tab, 0, len(PAGE_ORDER) - 1, None) is not None else 2)
         self._tab_changed(self.tabs.currentIndex())
         self._reload_midi()
+        # teclado MIDI: o da sessão; sem nenhum gravado (ou ele não está ligado), o conhecido ou o primeiro
+        # que estiver conectado, como a placa de som. Só não conecta se o usuário escolheu "(nenhum)".
         midi_name = st.get("midi_input")
-        if midi_name and midi_name in winmm.list_inputs():
-            self.dock.midi_combo.setCurrentText(midi_name)
-            self._open_midi(midi_name)
+        inputs = winmm.list_inputs()
+        if midi_name == "":
+            self._midi_off = True
+        elif midi_name in inputs:
+            self._open_midi(midi_name, why="ao abrir")
+        elif inputs:
+            known = self.inst.midi_device
+            self._open_midi(known if known in inputs else inputs[0], why="ao abrir")
+        elif midi_name:
+            self._midi_lost = midi_name                    # desligado agora: conecta quando aparecer
         self._refresh_all()
         self._update_status()
         self._autostart = st.get("running", False)
@@ -1338,13 +1480,16 @@ class MainWindow(QMainWindow):
             "synth": e.synth.get_state(),
             "instruments": e.instruments.get_state(),
             "master_db": self.master_db(),
+            "output_comp": dict(e.comp_settings),
             "keyboard": {"octave": self.kbd.octave, "velocity": self.kbd.velocity,
                          "enabled": self.kbd.enabled},
-            "midi_input": (self.midi.name or self._midi_lost) if self.midi else None,
+            "midi_input": ((self.midi.name or self._midi_lost or ("" if self._midi_off else None))
+                           if self.midi else None),
             "tab": self.tabs.currentIndex(),
             "running": e.running,
             "ui": {"layout": 2, "auto_update": self.auto_update,
                    "dock_collapsed": dict(self._dock_by_page), "dock_tab": self.dock.stack.currentIndex(),
+                   "eq_tab": self.dock.eq_panel.get_state(),
                    "keys_user": self.pad_view.user_preset, "shortcuts": dict(self.shortcuts.keys),
                    "janela": self.panels.save()},
         })
@@ -1364,6 +1509,11 @@ class MainWindow(QMainWindow):
         from ..audio import vst
         vst.host().shutdown()               # fecha o painel de plugin aberto e destrói os plugins trocados
         super().closeEvent(ev)
+
+
+def outcomp_clean(d):
+    from ..dsp import outcomp
+    return outcomp.clean(d)
 
 
 def _as_dict(x):

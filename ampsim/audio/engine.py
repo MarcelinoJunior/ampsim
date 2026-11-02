@@ -12,10 +12,12 @@ from .metronome import Metronome
 from .sampler import Recorder, Sampler
 from .vst import PluginChain, mono_to_stereo, stereo_to_mono
 from ..dsp import layout as Ly
+from ..dsp.channeleq import ChannelEQ
 from ..dsp.kernels import (
     mix_soundfont, process_post, process_post_fx, process_post_out, process_pre, process_track, render_synth,
     write_output_lim, limiter_state,
 )
+from ..dsp import outcomp
 from ..dsp.synth import SynthDSP
 from ..dsp.track import TrackDSP
 from ..dsp.vocal import VocalChain
@@ -29,6 +31,7 @@ DSP_TRACKS = ("guitar", "bass", "pads")          # as que são TrackDSP (a Vocal
 INPUT_TRACKS = ("guitar", "bass")                # TrackDSP com entrada da placa
 INPUT_CHANNEL_TRACKS = ("guitar", "bass", "vocal")   # cada uma escolhe o seu canal de entrada
 RTA_N = 8192                    # amostras guardadas para o analisador (ui/analyzer.py)
+LAYER_RTA = {f"L{k + 1}": k for k in range(MAX_LAYERS)}
 
 
 class AudioEngine:
@@ -64,12 +67,16 @@ class AudioEngine:
         self.recorder = Recorder()      # REC da aba Faders / Pads
         self.sampler = Sampler()        # gravações tocadas pelos pads
         self.metronome = Metronome(self.fs, Ly.MAX_BLOCK)
-        self._lim = limiter_state(self.fs)  # limitador da saída (ver write_output_lim)
+        self._lim = limiter_state(self.fs)  # compressor + limitador da saída (ver write_output_lim)
+        # caráter do compressor da saída (janela "Compressor da saída", dsp/outcomp.py): fica na sessão
+        self.comp_settings = dict(outcomp.DEFAULTS)
         self.click_offset = -2          # saída do click aberta agora (-2 nenhuma, -1 principal, n par n)
         self.sampler.set_fs(self.fs)
         self._route = channel_routes()
         # RTA da aba aberta: entrada seca e saída só desta trilha (anéis lidos pela UI)
+        # (aba Equalizador: também "L1"-"L4", "pad" e "master"; rta_claim = ela está usando os anéis)
         self.rta_track = None
+        self.rta_claim = None
         self.rta_in = np.zeros(RTA_N)
         self.rta_out = np.zeros(RTA_N)
         self.rta_pos_in = self.rta_pos_out = 0
@@ -82,6 +89,7 @@ class AudioEngine:
         self.master_chain = PluginChain(self.fs, Ly.MAX_BLOCK, "Master")
         self._tap = np.zeros(MAX_LAYERS)          # camadas com FX ligada quando as teclas vão pelo amp
         self._synth_kb = np.zeros((Ly.MAX_BLOCK, 2))   # o synth AmpSim (mono) passando pela FX da camada
+        self._pad_tap = np.zeros((Ly.MAX_BLOCK, 2))    # pad contínuo antes/depois do EQ (RTA)
         self._make_worship()
         self.instruments = Instruments(self)
         self.instruments.start(self.fs, Ly.MAX_BLOCK)
@@ -225,6 +233,26 @@ class AudioEngine:
         gr = -20.0 * math.log10(cmin) if 0.0 < cmin < 1.0 else 0.0
         return peak, gr
 
+    def read_comp_meter(self):
+        """(pico da entrada, redução do compressor em dB, pico da saída) desde a última leitura, e zera: os
+        medidores da janela "Compressor da saída" (a entrada é a mixagem antes do compressor e do Master; a
+        redução é só a do compressor, sem a compensação e sem o limitador)."""
+        lim = self._lim
+        pin, cmin, pout = float(lim[18]), float(lim[19]), float(lim[20])
+        lim[18] = 0.0
+        lim[19] = 1.0
+        lim[20] = 0.0
+        gr = -20.0 * math.log10(cmin) if 0.0 < cmin < 1.0 else 0.0
+        return pin, gr, pout
+
+    def set_comp_settings(self, values=None, **kw):
+        """Muda o caráter do compressor da saída (limiar, razão, ataque, release, joelho, compensação).
+        Valores fora da faixa são limitados; chaves desconhecidas são ignoradas. -> os ajustes atuais."""
+        d = dict(values or {}, **kw)
+        self.comp_settings = outcomp.clean(d, self.comp_settings)
+        outcomp.apply(self._lim, self.comp_settings, self.fs)
+        return self.comp_settings
+
     def _rebuild(self, fs):
         """Recria os buffers de DSP se a taxa mudou; senão só zera o estado."""
         if float(fs) != self.fs:
@@ -232,6 +260,7 @@ class AudioEngine:
             self.sampler.set_fs(self.fs)
             self.metronome.set_fs(self.fs, Ly.MAX_BLOCK)
             self._lim = limiter_state(self.fs)
+            outcomp.apply(self._lim, self.comp_settings, self.fs)
             for name in TRACKS:
                 old = self.tracks[name]
                 t = VocalChain(self.fs) if name == "vocal" else TrackDSP(self.fs)
@@ -263,9 +292,13 @@ class AudioEngine:
         self._kbs = np.zeros((MAX_LAYERS, Ly.MAX_BLOCK, 2))
         self.keys_fx = [KeysFX(self.fs, Ly.MAX_BLOCK, self._kbs[k]) for k in range(MAX_LAYERS)]
         self.pad_eq = PadEQ(self.fs)
+        # EQ de pista (aba Equalizador): um por camada das teclas (depois dos efeitos e plugins) e o Master
+        self.layer_eq = [ChannelEQ(self.fs) for _ in range(MAX_LAYERS)]
+        self.master_eq = ChannelEQ(self.fs)
         if hasattr(self, "instruments"):
             self.instruments.apply_fx()
             self.instruments.apply_pad_eq()
+            self.instruments.apply_channel_eq()
 
     # ------------------------------------------------------------------ callbacks (tempo real)
     def _drain_events(self):
@@ -318,12 +351,18 @@ class AudioEngine:
         self._synth_gain = g
         lch = self.layer_chains
         syn = inst.synth_layer_index()              # camada (0-3) que toca o synth AmpSim, ou -1
+        leq = self.layer_eq
+        rta = self.rta_track
+        rta_layer = LAYER_RTA.get(rta, -1)
         if syn >= 0:
             ch = lch[syn]
-            if ch.slots and ch.active:              # FX da camada no synth (mono): antes da trilha
+            fx_on = ch.slots and ch.active
+            if fx_on or leq[syn].active or rta_layer == syn:    # FX e EQ da camada no synth (mono): antes da trilha
                 kb = self._synth_kb
                 mono_to_stereo(self._synth_out, kb, frames)
-                ch.process(kb, frames)
+                if fx_on:
+                    ch.process(kb, frames)
+                self._layer_eq(syn, kb, frames, rta_layer)
                 stereo_to_mono(kb, self._synth_out, frames, False)
         drums_g = self._glide("drums", inst.drums_gain())
         pad_g = self._glide("pad", inst.pad_gain())
@@ -336,17 +375,23 @@ class AudioEngine:
             tap = self._tap
             for k in range(len(tap)):
                 ch = lch[k]
-                tap[k] = 1.0 if (to_chain and k != syn and ch.slots and ch.active) else 0.0
+                tap[k] = 1.0 if (to_chain and k != syn and ((ch.slots and ch.active) or leq[k].active
+                                                            or rta_layer == k)) else 0.0
             eq = self.pad_eq
             pk = mix_soundfont(sf.buf, frames, mix, self._synth_out, shim, self._kbs, self._route, to_chain,
                                inst.keys_gain(), drums_g, pad_g, shimmer,
-                               inst.pad_eq["shimmer"] / 100.0, eq.BQ, eq.Z, eq.P, tap)
+                               inst.pad_eq["shimmer"] / 100.0, eq.BQ, eq.Z, eq.P, tap, self._pad_tap)
+            if rta == "pad":
+                self.rta_pos_in = _ring_write(self.rta_in, self.rta_pos_in, self._pad_tap[:frames, 0])
+                self.rta_pos_out = _ring_write(self.rta_out, self.rta_pos_out, self._pad_tap[:frames, 1])
             if to_chain:
-                # teclas pelo amplificador: a FX da camada entra antes do amp (o caminho do amp é mono)
+                # teclas pelo amplificador: FX e EQ da camada entram antes do amp (o caminho do amp é mono)
                 for k in range(len(tap)):
                     if tap[k] > 0.5:
                         kb = self._kbs[k]
-                        lch[k].process(kb, frames)
+                        if lch[k].slots and lch[k].active:
+                            lch[k].process(kb, frames)
+                        self._layer_eq(k, kb, frames, rta_layer)
                         stereo_to_mono(kb, self._synth_out, frames, True)
             else:
                 for k, kfx in enumerate(self.keys_fx):
@@ -354,6 +399,8 @@ class AudioEngine:
                     ch = lch[k]
                     if ch.slots and k != syn:
                         ch.process(kfx.KB, frames)
+                    if k != syn:
+                        self._layer_eq(k, kfx.KB, frames, rta_layer)
                     pk = max(pk, add_stereo(mix, kfx.KB, frames))
             if pk > self.sf_peak:
                 self.sf_peak = pk
@@ -375,9 +422,16 @@ class AudioEngine:
         if t.D[Ly.T_ON] > 0.5:
             self._run_track(t, self._synth_out, 0, frames, mix)
         mc = self.master_chain
+        if rta == "master":
+            self.rta_pos_in = self._ring_stereo(self.rta_in, self.rta_pos_in, mix, frames)
+        if self.master_eq.active:
+            self.master_eq.process(mix, frames)             # EQ do Master (aba Equalizador)
         if mc.slots:
             mc.process(mix, frames)                         # FX do Master, antes do compressor/limitador
-        self._lim[3] = inst.levels.get("comp", 0) / 100.0   # compressor da saída (fader Compressor)
+        if rta == "master":
+            self.rta_pos_out = self._ring_stereo(self.rta_out, self.rta_pos_out, mix, frames)
+        # compressor da saída (fader Comp.): age na mixagem ANTES do Master (write_output_lim)
+        self._lim[3] = inst.levels.get("comp", 0) / 100.0
         write_output_lim(mix, frames, outdata, self.out_offset,
                          self._glide("master", 0.0 if self.muted else self.master), self._lim)
         if rec.active and rec.source == "out":
@@ -388,6 +442,28 @@ class AudioEngine:
             if off + 2 <= outdata.shape[1] and not (self.muted and self.click_offset == -1):
                 outdata[:frames, off] += m.buf[:frames]
                 outdata[:frames, off + 1] += m.buf[:frames]
+
+    def _layer_eq(self, k, kb, frames, rta_layer):
+        """EQ da camada k no buffer estéreo dela (com o RTA da aba Equalizador, se ela estiver escolhida)."""
+        if rta_layer == k:
+            self.rta_pos_in = self._ring_stereo(self.rta_in, self.rta_pos_in, kb, frames)
+        eq = self.layer_eq[k]
+        if eq.active:
+            eq.process(kb, frames)
+        if rta_layer == k:
+            self.rta_pos_out = self._ring_stereo(self.rta_out, self.rta_pos_out, kb, frames)
+
+    def _ring_stereo(self, ring, pos, buf, frames):
+        """Guarda no anel do RTA a média dos dois canais de `buf`."""
+        tmp = self._rta_tmp[:frames]
+        np.add(buf[:frames, 0], buf[:frames, 1], out=tmp)
+        tmp *= 0.5
+        return _ring_write(ring, pos, tmp)
+
+    def rta_clear(self):
+        """Trocou a pista do analisador: não mostra o resto do som da pista anterior."""
+        self.rta_in[:] = 0.0
+        self.rta_out[:] = 0.0
 
     def _glide(self, key, target):
         """Ganho que anda ~35% do caminho por bloco (mute e fader sem estalo, ~13 ms)."""

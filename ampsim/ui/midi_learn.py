@@ -188,16 +188,19 @@ class Mapped(QWidget):
         inner.customContextMenuRequested.connect(self._menu)
 
     def _menu(self, _pos):
+        self.menu().exec(self.cursor().pos())
+
+    def menu(self):
         m = QMenu(self)
-        if self.extra is not None:
-            self.extra(m)
-        m.addSection(self.func)
+        m.addSection(self.func)                     # mapear vem primeiro: é o que mais se procura aqui
         a = m.addAction("Mapear controle físico…")
         a.triggered.connect(lambda: self.panel.learn(self.func))
         b = m.addAction("Remover mapeamento")
         b.setEnabled(self.func in self.panel.inst.free_map)
         b.triggered.connect(lambda: self.panel.unmap(self.func))
-        m.exec(self.cursor().pos())
+        if self.extra is not None:
+            self.extra(m)
+        return m
 
     def refresh(self):
         k = self.panel.inst.free_map.get(self.func)

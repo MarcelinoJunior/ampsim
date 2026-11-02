@@ -5,7 +5,8 @@ Pode ser recolhida (fica só a fileira de abas) para sobrar tela nas abas de gui
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget, QMenu, QPushButton, QScrollArea,
+    QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget, QMenu, QMessageBox, QPushButton,
+    QScrollArea,
     QSizePolicy, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -22,7 +23,8 @@ from .theme import C
 from .deskfader import DeskFader, level_from_gr, level_from_peak
 from .widgets import Meter, ToggleSwitch
 
-TABS = (("Pads", "pads"), ("Faders / Pads", "mixer"), ("MIDI / Controlador", "midi"), ("Configurações", "gear"))
+TABS = (("Pads", "pads"), ("Faders / Pads", "mixer"), ("MIDI / Controlador", "midi"), ("Configurações", "gear"),
+        ("Equalizador", "eq"))
 DOCK_H = 192                     # altura padrão da barra aberta
 DOCK_MIN = 150                   # mínima (tela baixa, 1366x768): abaixo de DOCK_H a aba rola por dentro
 MAX_H = 16777215
@@ -44,6 +46,12 @@ STRIPS = (("L1", "func", "Volume camada 1", 1, True), ("L2", "func", "Volume cam
           ("Vocal", "track", "vocal", None, True),           # volume e mute da trilha Vocal (microfone)
           ("Master", "func", "Master", None, False), ("Comp.", "func", "Compressor", None, False))
 STRIP_W = 42                     # largura de cada fader (14 faders + pads + gravador cabem em 1536 px)
+BTN_H = 20                       # altura da linha de botões embaixo dos faders (M, FX, M|FX)
+HALF_W = STRIP_W // 2 - 1        # M e FX dividindo a linha (20 px cada, 2 px entre eles)
+# botão FX embaixo do fader -> janela (MainWindow.open_effect): camada, efeitos das teclas, Vocal e Compressor
+FX_TARGETS = {"Volume camada 1": ("layer", 1), "Volume camada 2": ("layer", 2), "Volume camada 3": ("layer", 3),
+              "Volume camada 4": ("layer", 4), "Reverb": ("reverb", None), "Drive": ("drive", None),
+              "Delay (mix)": ("delay", None), "vocal": ("vocal", None), "Compressor": ("comp", None)}
 # Compressor: 0 com o cursor em cima, 100 embaixo (a compressão "corta" os picos de cima para baixo)
 INVERTED = ("Compressor",)
 
@@ -141,7 +149,8 @@ class BottomDock(QFrame):
         lay.addLayout(bar)
         self.stack = QStackedWidget()
         self.pages = []
-        for page in (self._build_pads(), self._build_mixer(), self._build_midi(), self._build_settings()):
+        for page in (self._build_pads(), self._build_mixer(), self._build_midi(), self._build_settings(),
+                     self._build_eq()):
             sc = QScrollArea()
             sc.setFrameShape(QFrame.NoFrame)
             sc.setWidgetResizable(True)
@@ -225,6 +234,12 @@ class BottomDock(QFrame):
             self.faders_sep.show()
             self.faders_box.show()
             self.faders_detached = False
+
+    # ------------------------------------------------------------------ Equalizador
+    def _build_eq(self):
+        from .eq_tab import EqPanel
+        self.eq_panel = EqPanel(self.win)
+        return self.eq_panel
 
     # ------------------------------------------------------------------ Pads
     def _build_pads(self):
@@ -358,6 +373,8 @@ class BottomDock(QFrame):
         self.strips = []
         self.vol_faders = []
         self.mute_buttons = {}
+        self.fx_buttons = {}            # função/trilha do fader -> FxButton da janela de efeitos
+        self._half_mutes = set()        # M que divide a linha com o FX (só "M", vermelho quando mudo)
         for label, kind, arg, layer, mutable in STRIPS:
             box = QVBoxLayout()
             box.setSpacing(1)
@@ -386,30 +403,45 @@ class BottomDock(QFrame):
             box.addWidget(name)
             box.addLayout(sl, 1)
             box.addWidget(val)
+            target = FX_TARGETS.get(arg)
+            fx = self._fx_button(arg, target) if target else None
             if mutable:
                 mute = QPushButton("M")
                 mute.setCheckable(True)
                 mute.setFocusPolicy(Qt.NoFocus)
-                mute.setFixedSize(STRIP_W - 2, 20)
+                mute.setFixedSize(HALF_W if fx else STRIP_W - 2, BTN_H)
                 mute.setStyleSheet(MUTE_OFF)
                 mute.setToolTip("Mute de emergência: silencia sem mexer no fader (clique de novo para voltar)"
                                 + ("\nAtalho: Alt+V" if arg == "vocal" else ""))
                 mute.clicked.connect(lambda on, f=arg: self._mute(f, on))
-                box.addWidget(mute, 0, Qt.AlignHCenter)
+                if fx:                                  # linha dividida: [M][FX]
+                    fx.setFixedSize(HALF_W, BTN_H)
+                    pair = QHBoxLayout()
+                    pair.setContentsMargins(0, 0, 0, 0)
+                    pair.setSpacing(2)
+                    pair.addWidget(mute)
+                    pair.addWidget(fx)
+                    box.addLayout(pair)
+                    self._half_mutes.add(arg)
+                else:
+                    box.addWidget(mute, 0, Qt.AlignHCenter)
                 self.mute_buttons[arg] = mute
                 self.vol_faders.append((arg, layer, s, val, name))
+            elif fx is not None:
+                fx.setFixedSize(STRIP_W - 2, BTN_H)     # Delay, Drive, Reverb e Comp.: FX na largura toda
+                box.addWidget(fx, 0, Qt.AlignHCenter)
             elif arg == "Master":
                 # plugins VST3 no Master (cadeia FX): no lugar do espaço vazio (a altura não muda); vai
                 # junto com os faders para a subjanela "Faders"
                 from .plugin_slot import FxButton
                 fx = FxButton(lambda: getattr(self.engine, "master_chain", None),
                               lambda: self.win.open_master_plugin())
-                fx.setFixedSize(STRIP_W - 2, 20)
+                fx.setFixedSize(STRIP_W - 2, BTN_H)
                 box.addWidget(fx, 0, Qt.AlignHCenter)
                 self.master_fx = fx
             else:
                 spacer = QLabel("")
-                spacer.setFixedHeight(20)
+                spacer.setFixedHeight(BTN_H)
                 box.addWidget(spacer)
             row.addLayout(box)
             self.strips.append(((kind, arg), s, val, m, name, layer))
@@ -445,6 +477,34 @@ class BottomDock(QFrame):
         col.addWidget(self.recorder, 1)
         lay.addLayout(col, 1)
         return w
+
+    def _fx_button(self, arg, target):
+        """Botão FX de um fader: abre a janela de ajuste e fica verde com o efeito (ou plugin) ligado."""
+        from . import fx_windows as FW
+        from .plugin_slot import FxButton
+        kind, n = target
+        inst, e = self.inst, self.engine
+        if kind == "layer":
+            get_chain = (lambda n=n: inst.layer_chain(n))
+            state = (lambda n=n: FW.layer_fx_state(inst, n))
+        elif kind == "vocal":
+            get_chain = (lambda: e.tracks["vocal"].fx_chain)
+            state = (lambda: FW.vocal_fx_state(e))
+        elif kind == "comp":
+            get_chain = (lambda: None)
+            state = (lambda: FW.comp_fx_state(e))
+        else:
+            get_chain = (lambda: None)
+            state = (lambda k=kind: FW.keys_fx_state(inst, k))
+        fx = FxButton(get_chain, lambda k=kind, n=n: self.win.open_effect(k, n), state_fn=state)
+        fx.setObjectName("desk_fx")
+        self.fx_buttons[arg] = fx
+        return fx
+
+    def sync_fx_buttons(self):
+        """Cor dos botões FX da mesa (também se atualizam sozinhos a cada 0,4 s)."""
+        for b in self.fx_buttons.values():
+            b.sync()
 
     def _mix(self, target, v):
         if self._updating:
@@ -487,9 +547,7 @@ class BottomDock(QFrame):
                 muted = bool(tv.get("mute", False))
                 off = not tv.get("on", True)
                 if mute is not None:
-                    mute.setChecked(muted)
-                    mute.setText("MUDO" if muted else "M")
-                    mute.setStyleSheet(MUTE_ON if muted else MUTE_OFF)
+                    self._show_mute(arg, mute, muted)
                 s.set_muted(muted or off)
                 if muted or off:
                     val.setText("SEM SOM" if muted else "deslig.")
@@ -508,9 +566,10 @@ class BottomDock(QFrame):
             muted = arg in self.inst.mutes
             mute = self.mute_buttons.get(arg)
             if mute is not None:
-                mute.setChecked(muted)
-                mute.setText("MUDO" if muted else "M")
-                mute.setStyleSheet(MUTE_ON if muted else MUTE_OFF)
+                self._show_mute(arg, mute, muted)
+            fx = self.fx_buttons.get(arg)
+            if fx is not None and layer is not None:
+                fx.setEnabled(ok)
             s.set_muted(muted)
             if muted:                                   # fader lá em cima e sem som: deixa bem claro
                 val.setText("SEM SOM")
@@ -524,6 +583,18 @@ class BottomDock(QFrame):
             s.setToolTip(arg + (" — MUDO (mute de emergência ligado)" if muted else "") if ok
                          else f"{arg}: adicione a camada {layer} no painel da direita (+)")
 
+    def _show_mute(self, arg, mute, muted):
+        """M de emergência: vermelho e "MUDO" quando ligado (o M que divide a linha com o FX fica "M": o valor
+        embaixo do fader já diz SEM SOM em vermelho)."""
+        mute.setChecked(muted)
+        mute.setText("M" if arg in self._half_mutes or not muted else "MUDO")
+        mute.setStyleSheet(MUTE_ON if muted else MUTE_OFF)
+        tip = mute.property("base_tip")
+        if tip is None:
+            tip = mute.toolTip()
+            mute.setProperty("base_tip", tip)
+        mute.setToolTip(("MUDO (clique para voltar o som)\n" if muted else "") + tip)
+
     def refresh_levels(self):
         """Só os faders: um knob, a barra do painel ou um fader mexeu em algum volume."""
         self._updating = True
@@ -531,6 +602,10 @@ class BottomDock(QFrame):
             self._sync_strips()
         finally:
             self._updating = False
+        self.sync_fx_buttons()
+        sync = getattr(self.win, "sync_effect_windows", None)
+        if sync is not None:
+            sync()
 
     def sync_master_fx(self):
         """Botão FX do Master: verde com plugin ligado, vermelho com erro (o botão também se atualiza
@@ -578,6 +653,12 @@ class BottomDock(QFrame):
         self.learn_btn.setFocusPolicy(Qt.NoFocus)
         self.learn_btn.clicked.connect(lambda: None if self.inst.learn_steps else self.inst.start_learning())
         row.addWidget(self.learn_btn, 1)
+        self.reset_map_btn = QPushButton("Resetar mapeamento")
+        self.reset_map_btn.setFocusPolicy(Qt.NoFocus)
+        self.reset_map_btn.setToolTip("Apaga todo o mapeamento deste controlador (pads, knobs, botões e os controles\n"
+                                      "mapeados nas abas e nos plugins), para mapear tudo de novo")
+        self.reset_map_btn.clicked.connect(lambda *_: self.ask_reset_midi_map())
+        row.addWidget(self.reset_map_btn)
         self.skip_btn = QPushButton("Pular")
         self.skip_btn.clicked.connect(self.inst.skip_learning_step)
         self.stop_btn = QPushButton("Parar")
@@ -728,6 +809,8 @@ class BottomDock(QFrame):
         from .. import midi_map as MM
         inst = self.inst
         rows = [("Pad/Piano", "free:" + f, f, k, True) for f, k in inst.free_map.items()]
+        rows += [("Pad/Piano", f"btn:{i}", f"Botão {BUTTONS[i]}: {inst.button_funcs[i]}", b, True)
+                 for i, b in enumerate(inst.mapping["buttons"]) if b]
         for tid, e in inst.ctl_map.items():
             info = MM.target_info(tid)
             if info is None:
@@ -789,6 +872,8 @@ class BottomDock(QFrame):
         if tid.startswith("free:"):
             self.inst.free_map.pop(tid[5:], None)
             self.win.pad_view.refresh()
+        elif tid.startswith("btn:"):
+            self.win.pad_view.assign_physical("button", int(tid[4:]), [])
         else:
             self.inst.ctl_map.pop(tid, None)
         self.inst.on_learn()
@@ -806,6 +891,8 @@ class BottomDock(QFrame):
             return
         if tid.startswith("free:"):
             self.win.pad_view.learn(tid[5:])
+        elif tid.startswith("btn:"):
+            self.win.pad_view.map_physical("button", int(tid[4:]))
         else:
             from . import ctl_map_ui
             ctl_map_ui.learn(self.win, tid, self)
@@ -821,6 +908,35 @@ class BottomDock(QFrame):
         m.addAction("Mapear de novo…", lambda: self._map_item_learn(it))
         m.addAction("Remover mapeamento", lambda: self.remove_map(tid))
         m.exec(self.map_tree.viewport().mapToGlobal(pos))
+
+    def ask_reset_midi_map(self):
+        """Botão Resetar da aba MIDI: confirma, apaga o mapeamento e oferece mapear tudo de novo."""
+        name = self.inst.midi_device or "este controlador"
+        answer = self._reset_question(name)
+        if answer is None:
+            return
+        self.inst.reset_midi_map()
+        self.win.refresh_sounds()
+        self.log_midi(f"Mapeamento de “{name}” apagado")
+        if answer == "map":
+            self.show_tab(2)
+            self.inst.start_learning()
+
+    def _reset_question(self, name):
+        """-> "map" (resetar e já mapear), "only" (só resetar) ou None (cancelar)."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Resetar mapeamento MIDI")
+        box.setText(f"Apagar todo o mapeamento de “{name}”?")
+        box.setInformativeText("Saem os pads, knobs e botões deste controlador e os controles mapeados nas abas "
+                               "Guitarra, Baixo, Vocal e nos plugins. O que cada botão e knob faz (as funções "
+                               "escolhidas nas listas) continua. Os outros controladores não mudam.")
+        map_now = box.addButton("Resetar e mapear agora", QMessageBox.AcceptRole)
+        only = box.addButton("Só resetar", QMessageBox.DestructiveRole)
+        box.addButton("Cancelar", QMessageBox.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+        return "map" if clicked is map_now else ("only" if clicked is only else None)
 
     def log_midi(self, text):
         """Uma linha no monitor (mais nova em cima); guarda as últimas 200 para copiar."""
@@ -862,13 +978,13 @@ class BottomDock(QFrame):
         if self.midi_views.currentIndex() == 1:
             self.refresh_map_list()
         else:                                   # só o número no botão da vista
-            n = len(self.inst.free_map) + len(self.inst.ctl_map)
+            n = len(self.map_rows())
             self.view_maps.setText(f"Mapeamentos ({n})" if n else "Mapeamentos")
         steps = self.inst.learn_steps
         learning = bool(steps)
         for w in (self.skip_btn, self.stop_btn, self.learn_label):
             w.setVisible(learning)
-        for w in (self.pitch_label, self.pitch_combo):
+        for w in (self.pitch_label, self.pitch_combo, self.reset_map_btn):
             w.setVisible(not learning)
         m = self.inst.mapping
         knobs = sum(1 for k in m["knobs"] if k)
@@ -1040,6 +1156,7 @@ class BottomDock(QFrame):
         finally:
             self._updating = False
         self.recorder._sources()
+        self.eq_panel.refresh_targets()
         self.on_learn()
 
 

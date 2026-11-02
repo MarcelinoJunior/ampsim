@@ -61,18 +61,20 @@ def win(app, dirs):
 
 def test_menus_list_every_subwindow(win):
     bar = win.menu_bar
-    assert [a.text().replace("&", "") for a in bar.actions()] == ["Arquivo", "Exibir"]
-    texts = [a.text() for a in win.view_menu.actions() if a.text()]
+    assert [a.text().replace("&", "") for a in bar.actions()] == ["Arquivo", "Exibir", "Áudio", "Ferramentas", "Ajuda"]
+    texts = [a.text() for a in win.view_menu.actions() if a.text() and a.menu() is None]
     assert texts[:len(DOCKS)] == [t for _k, t, *_ in DOCKS]
     assert texts[-2:] == ["Travar subjanelas", "Restaurar layout padrão"]
-    # Arquivo tem as ações do botão Arquivo e do menu ☰ (o ☰ e o botão continuam lá)
+    # tudo nos menus do canto esquerdo: a barra de cima não tem mais o botão Arquivo nem o ☰
     arq = bar.actions()[0].menu()
+    assert arq is win.file_menu
     names = [a.text() for a in arq.actions() if a.text()]
-    for a in win.file_menu.actions():
-        if a.text():
-            assert a.text() in names
-    assert any("Placa de som" in n for n in names) and any("Sair" in n for n in names)
-    assert win.topbar.file_btn.menu() is win.file_menu and win.topbar.menu_btn.menu() is win.main_menu
+    assert any("Sair" in n for n in names) and not any("Sobre" in n for n in names)
+    every = [a.text() for m in (win.audio_menu, win.tools_menu, win.help_menu) for a in m.actions()]
+    for want in ("Placa de som e driver…", "Plugins no Master (FX)…", "Pânico (soltar todas as notas)",
+                 "Downloads: timbres e plugins…", "Tela remota (Webserver)…", "Teclas de atalho…", "Sobre o AmpSim…"):
+        assert want in every, want
+    assert not hasattr(win.topbar, "file_btn") and not hasattr(win.topbar, "menu_btn")
     # cada parte é uma subjanela de verdade
     for key, title, *_ in DOCKS:
         d = win.panels.docks[key]
@@ -101,13 +103,15 @@ def test_default_layout_like_before(win, app):
 
 
 def test_window_fits_1366_wide(win, app):
-    """Largura mínima caiu de 1524 para caber em 1366 (a barra de cima fica compacta, sem texto cortado)."""
+    """Largura mínima caiu de 1524 para caber em 1366, sem texto cortado (sem os botões Arquivo e ☰, que
+    viraram menus no canto esquerdo, a barra de cima cabe inteira em 1366)."""
     win.tabs.setCurrentWidget(win.pad_view)
     app.processEvents()
     assert win.minimumSizeHint().width() <= 1366
     win.resize(1366, 760)
     app.processEvents()
-    assert win.width() == 1366 and win.topbar._compact
+    assert win.width() == 1366
+    assert win.topbar.width() >= win.topbar.minimumSizeHint().width()
     for b in win.topbar.nav:
         assert b.width() >= b.fontMetrics().horizontalAdvance(b.text()) + 22
     # fechando subjanelas a janela pode ficar bem mais estreita
@@ -420,7 +424,9 @@ def test_file_menu_has_no_duplicates(win):
     arq = win.menu_bar.actions()[0].menu()
     names = [a.text().replace("&", "").strip() for a in arq.actions() if not a.isSeparator()]
     assert len(names) == len(set(names)), names
-    assert names.count("Sobre o AmpSim…") == 1
+    every = [a.text() for m in (win.file_menu, win.audio_menu, win.tools_menu, win.help_menu)
+             for a in m.actions() if not a.isSeparator()]
+    assert every.count("Sobre o AmpSim…") == 1
     acts = arq.actions()
     assert not acts[0].isSeparator() and not acts[-1].isSeparator()
     assert not any(a.isSeparator() and b.isSeparator() for a, b in zip(acts, acts[1:]))
@@ -437,8 +443,8 @@ def test_titles_not_repeated_inside_subwindows(win, app):
     t = p.titles["setlist"]
     assert sl.more.parent() is t and sl.fold.parent() is t and sl.more.isVisible() and sl.fold.isVisible()
     t = p.titles["pad_continuo"]
-    assert pv.stop_btn.parent() is t and pv.cont_eq_btn.parent() is t and pv.cont_title.parent() is t
-    assert pv.stop_btn.isVisible() and t.label is pv.cont_title
+    assert pv.cont_title.parent() is t and t.label is pv.cont_title
+    assert pv.cont_eq_btn.parent() is not t                  # os ajustes ficam dentro da caixa
     assert t.sizeHint().height() <= 22                       # barra baixa (sem a linha repetida)
     sl.fold.click()                                          # recolher pela barra continua funcionando
     assert sl.body.isHidden()
