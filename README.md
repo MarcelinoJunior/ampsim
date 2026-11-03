@@ -12,6 +12,21 @@ não tem certificado pago). Depois de instalado, o AmpSim se atualiza sozinho.
 
 > 🐧📱 **Em breve:** versão para **Linux** e para **smartphone**.
 
+### ✨ Novidades da versão 1.7
+
+- 🎸 **Canal na trilha** (Guitarra e Baixo, à direita): **Gate, Ganho e Compressor** em knobs de painel, sempre à
+  mão. São os mesmos ajustes dos pedais e do amplificador: mexer num lugar move o outro.
+- 🎛️ **Timbres no estilo das pedaleiras**: 28 presets novos de guitarra (*Worship, Limpo, Country, Blues, Crunch,
+  Rock, Lead, Metal*) e 11 de baixo, com **16 capturas novas de amps famosos** (JCM2000, JVM, AC15, Dirty Shirley,
+  Magnatone, Splawn, Laney, 5150, 6505+, JSX, Engl Savage) e 5 modelos novos (Tweed 57, JC Clean, Flip-Top 15,
+  Tweed Bass 59, Hi-Fi Bass).
+- 🔊 **Todos os presets no mesmo volume**: as capturas vinham sem calibração (até 35 dB de diferença entre um limpo
+  e um crunch). Agora trocar de preset não dá susto, e a captura escolhida na lista já entra nivelada.
+- 📊 **Equalizador de Layers e Master com 8 bandas + 2 cortes**: prateleiras de frequência ajustável e 6 bandas de
+  pico. O ponto sob o mouse mostra nome, Hz, dB e largura.
+- ⚡ **RTA novo**: responde na hora nos médios e agudos (janela de ~43 ms em vez de ~170 ms), 30 quadros por segundo,
+  graves sem degraus, linha de pico e leitura de frequência e nível sob o mouse.
+
 ### ✨ Novidades da versão 1.6
 
 - 📊 **Aba Equalizador na barra de baixo** (curva + RTA, redimensionável pelo divisor de cima da barra): no

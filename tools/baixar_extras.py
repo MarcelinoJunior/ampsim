@@ -52,6 +52,23 @@ CAPTURES = {
     "Tom C Axe FX 2 Orange Rockerverb.nam": "Orange Rockerverb.nam",
     "Jason Z Tech21 dUg DP3X bass preamp pedal all dimed no shift.nam":
         "Baixo - Tech21 dUg DP3X (drive).nam",
+    # 1.7: amps famosos nas pedaleiras (o pacote extras-1 não tem estas: vêm direto da coleção)
+    "Tim R JCM2000 Clean.nam": "Marshall JCM2000 Clean.nam",
+    "Tim R JCM2000 L2 G6.nam": "Marshall JCM2000 Lead.nam",
+    "Phillipe P JVM-CL-GR-NoDrive-ESR0,005.nam": "Marshall JVM Clean.nam",
+    "Phillipe P JVM-CR-OR-NoDrive-ESR0,017.nam": "Marshall JVM Crunch.nam",
+    "Phillipe P JVM-OD2-RD-NoDrive-ESR0,003.nam": "Marshall JVM Lead.nam",
+    "Phillipe P VOXAC15-JonAr2.nam": "Vox AC15 Crunch.nam",
+    "Tim R Magnatone Super 59 Mkii Ch1 Br.nam": "Magnatone Super 59 (limpo).nam",
+    "Tim R Magnatone Super 59 Mkii Pushed.nam": "Magnatone Super 59 (pushed).nam",
+    "Sascha S DirtyShirleyMini_Clean_B1_M6_T7_MV10_G4.nam": "Friedman Dirty Shirley (limpo).nam",
+    "Sascha S DirtyShirleyMini_crunch_G6.nam": "Friedman Dirty Shirley (crunch).nam",
+    "Tim R Splawn Pro Mod G10 Gear 1.nam": "Splawn Pro Mod (rock).nam",
+    "Phillipe P LaneyGH100S-Lo-CrunchGain-ESR0,024.nam": "Laney GH100 Crunch.nam",
+    "Helga B 5150 BlockLetter - NoBoost.nam": "EVH 5150 Block Letter.nam",
+    "Helga B 6505+ Red ch - NoBoost.nam": "Peavey 6505+ Red.nam",
+    "Helga B JSX Ultra - No Boost.nam": "Peavey JSX Ultra.nam",
+    "Tom C Axe FX 2 Engl Savage.nam": "Engl Savage.nam",
 }
 
 NOTICE = """Arquivos de terceiros baixados por tools/baixar_extras.py (não versionados).
@@ -71,11 +88,15 @@ soundfonts/GeneralUser-GS.sf2 — S. Christian Collins, GeneralUser GS License v
 """
 
 
+def base_ok():
+    """FluidSynth e o banco de timbres (o grosso do pacote) já estão aqui?"""
+    return bool(list((DEST / "fluidsynth").glob("*/bin/libfluidsynth-3.dll"))) and (
+        DEST / "soundfonts" / "GeneralUser-GS.sf2").exists()
+
+
 def complete():
     """Já tem tudo o que o AmpSim usa (FluidSynth, banco de timbres, capturas)?"""
-    fl = list((DEST / "fluidsynth").glob("*/bin/libfluidsynth-3.dll"))
-    return bool(fl) and (DEST / "soundfonts" / "GeneralUser-GS.sf2").exists() and all(
-        (DEST / "nam_models" / name).exists() for name in CAPTURES.values())
+    return base_ok() and all((DEST / "nam_models" / name).exists() for name in CAPTURES.values())
 
 
 def install_from_mirror():
@@ -184,7 +205,8 @@ def install_soundfont():
 
 def main():
     DEST.mkdir(parents=True, exist_ok=True)
-    if not complete() and not install_from_mirror():
+    # (faltando só capturas novas de uma versão nova, não baixa o pacote inteiro de novo)
+    if not base_ok() and not install_from_mirror():
         print("Usando as fontes oficiais de cada projeto…")
     # completa o que faltar (ou tudo, se a cópia do AmpSim falhou) pelas fontes oficiais
     install_captures()
@@ -198,4 +220,7 @@ def main():
 
 
 if __name__ == "__main__":
+    if "--capturas" in sys.argv:                 # atualização: só as capturas novas de uma versão nova
+        install_captures()
+        sys.exit(0)
     sys.exit(main())

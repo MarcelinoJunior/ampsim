@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 from ampsim import sharing, storage  # noqa: E402
 from ampsim.audio.engine import AudioEngine  # noqa: E402
 from ampsim.audio.soundfont import available  # noqa: E402
-from ampsim.dsp.channeleq import DEFAULT_CH_EQ, ChannelEQ, clean_ch_eq  # noqa: E402
+from ampsim.dsp.channeleq import DEFAULT_CH_EQ, PEAKS, ChannelEQ, clean_ch_eq  # noqa: E402
 from ampsim.dsp.params import EQ_FREQS  # noqa: E402
 from ampsim.instruments import BUTTONS  # noqa: E402
 
@@ -88,8 +88,10 @@ def test_flat_or_off_eq_is_inactive():
 @pytest.mark.parametrize("settings, f, want", [
     (dict(mid=9.0, mid_f=1000.0, mid_q=1.0), 1000.0, 9.0),
     (dict(mid=-9.0, mid_f=2000.0, mid_q=1.0), 2000.0, -9.0),
-    (dict(low=6.0), 50.0, 6.0),
-    (dict(high=-6.0), 15000.0, -6.0),
+    (dict(low=6.0, low_f=220.0), 50.0, 6.0),
+    (dict(high=-6.0, high_f=4500.0), 15000.0, -6.0),
+    (dict(p1=6.0, p1_f=200.0), 200.0, 6.0),
+    (dict(p6=-6.0, p6_f=8000.0, p6_q=2.0), 8000.0, -6.0),
 ])
 def test_measured_gain_matches_the_curve(settings, f, want):
     eq = ChannelEQ(FS)
@@ -122,6 +124,28 @@ def test_stereo_stays_independent_and_nan_recovers():
     eq.process(bad, 256)
     y = run(eq, sine(900.0, 2048))
     assert np.isfinite(y[1024:]).all()
+
+
+def test_every_band_acts_and_they_add_up():
+    eq = ChannelEQ(FS)
+    v = dict(DEFAULT_CH_EQ, on=True, low=4.0, high=-4.0, **{k: 3.0 for k, _ in PEAKS})
+    eq.configure(v)
+    assert eq.active
+    resp = eq.response(np.array([70.0, 150.0, 300.0, 700.0, 1500.0, 3000.0, 6000.0, 16000.0]))
+    assert resp[1:7].min() > 2.0 and resp[0] > 1.0 and resp[7] < -2.0
+    for k, _ in PEAKS:                                # cada banda sozinha liga o EQ
+        one = ChannelEQ(FS)
+        one.configure(dict(DEFAULT_CH_EQ, on=True, **{k: 3.0}))
+        assert one.active
+
+
+def test_eq_saved_by_160_keeps_its_sound():
+    """A 1.6.0 tinha as prateleiras fixas em 220 Hz e 4,5 kHz; o EQ salvo não muda de som ao abrir."""
+    old = {"lowcut": 20.0, "low": 3.0, "mid_f": 900.0, "mid": 2.0, "mid_q": 0.8, "high": -2.0,
+           "highcut": 20000.0, "on": True}
+    v = clean_ch_eq(old)
+    assert v["low_f"] == 220.0 and v["high_f"] == 4500.0 and v["mid_f"] == 900.0 and v["mid"] == 2.0
+    assert clean_ch_eq({})["low_f"] == DEFAULT_CH_EQ["low_f"]
 
 
 def test_clean_rejects_junk_from_files():
@@ -297,7 +321,7 @@ def test_guitar_uses_the_pedal_of_the_track(win, app):
 def test_points_move_the_eq_of_the_chosen_track(win, app, tid, get):
     p = panel(win, app)
     p.select(tid)
-    assert len(p.graph.handles) == 5 and not p.graph.bands
+    assert len(p.graph.handles) == (5 if tid == "pad" else 10) and not p.graph.bands
     p.on.setChecked(False)
     p._handle_moved({"mid": 6.0, "mid_f": 1000.0})
     assert get(win)["mid"] == 6.0 and get(win)["on"] is True and p.on.isChecked()
@@ -344,6 +368,53 @@ def test_rta_claim_follows_the_tab(win, app, monkeypatch):
     win.pages["guitar"].analyzer._tick()
     assert eng.rta_track == "guitar"
     p.show_out.setChecked(True)
+
+
+def test_spectrum_finds_a_tone_fast_and_without_stairs():
+    from ampsim.audio.engine import RTA_N
+    from ampsim.ui.analyzer import Spectrum
+    s = Spectrum(FS)
+    t = np.arange(RTA_N) / FS
+    ring = np.zeros(RTA_N)
+    assert s.update(ring, 0).max() < -60              # silêncio
+    # um tom agudo que começou há só 40 ms já aparece inteiro (a FFT curta responde na hora)
+    n = int(0.04 * FS)
+    ring[-n:] = 0.5 * np.sin(2 * np.pi * 3000 * t[:n])
+    lv = s.update(ring, 0).copy()
+    assert abs(s.freqs[int(np.argmax(lv))] - 3000) < 300
+    assert lv.max() > -30
+    # desce em ritmo constante, e a linha de pico fica para trás
+    ring[:] = 0.0
+    time_step = s.update(ring, 0).copy()
+    assert time_step.max() <= lv.max() and s.peak.max() >= time_step.max()
+    # graves: curva sem degraus (raias vizinhas não ficam com o mesmo valor por várias bandas)
+    s = Spectrum(FS)
+    rng = np.random.default_rng(3)
+    lv = s.update(rng.standard_normal(RTA_N) * 0.1, 0)
+    low = lv[s.freqs < 100]
+    assert np.mean(np.diff(low) == 0.0) < 0.05
+    # o ruído branco sobe com a inclinação (+3 dB por oitava): agudos acima dos graves na tela
+    assert lv[s.freqs > 8000].mean() > lv[s.freqs < 100].mean() + 5
+
+
+def test_hover_readout_and_point_info(win, app):
+    from PySide6.QtCore import QPointF
+    p = panel(win, app)
+    p.select("master")
+    g = p.graph
+    infos = []
+    g.pointInfo.connect(infos.append)
+    r = g._area()
+    c = g._handle_pos(g.handles[4], r)                # banda 3 (a antiga "Médios")
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QMouseEvent
+    ev = QMouseEvent(QEvent.MouseMove, QPointF(c), QPointF(c), Qt.NoButton, Qt.NoButton, Qt.NoModifier)
+    g.mouseMoveEvent(ev)
+    assert infos and infos[-1].startswith("Banda 3") and "700 Hz" in infos[-1] and "Q" in infos[-1]
+    assert p.hint.text() == infos[-1]
+    assert not g.grab().isNull()                      # desenha a leitura sem erro
+    g.leaveEvent(QEvent(QEvent.Leave))
+    assert p.hint.text() == p.tip and g._hover is None
 
 
 def test_rta_draws_when_audio_is_on(win, app):

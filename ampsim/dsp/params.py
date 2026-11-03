@@ -51,6 +51,21 @@ AMP_MODELS = (
     dict(name="AC Top Boost", head=0.5, inspired="Vox AC30 Top Boost", skin="ac", brand="Vox", model="AC30 Top Boost",
          stages=2, gain_db=(0, 34), bias=0.12, hpf=90, inter1=9000, inter2=8000, bass_f=140,
          mid_f=900, mid_q=0.6, mid_off=-2.0, treb_f=3000, pres_f=2500, depth=(110, 1.0), sag=0.6),
+    dict(name="Tweed 57", head=0.5, inspired="Fender Tweed Deluxe 5E3", skin="blackface", brand="Fender", model="Tweed Deluxe 5E3",
+         stages=2, gain_db=(2, 36), bias=0.18, hpf=90, inter1=6000, inter2=5000, bass_f=130,
+         mid_f=800, mid_q=0.6, mid_off=1.5, treb_f=2400, pres_f=3000, depth=(110, 1.5), sag=0.8),
+    dict(name="JC Clean", head=0.3, inspired="Roland JC-120 Jazz Chorus", skin="blackface", brand="Roland", model="JC-120",
+         stages=1, gain_db=(-2, 18), bias=0.0, hpf=70, inter1=14000, inter2=12000, bass_f=110,
+         mid_f=500, mid_q=0.6, mid_off=-2.0, treb_f=3500, pres_f=6000, depth=(90, 1.0), sag=0.05),
+    dict(name="Flip-Top 15", head=0.3, inspired="Ampeg B-15 Portaflex", skin="svt", brand="Ampeg", model="B-15 Portaflex",
+         stages=1, gain_db=(0, 22), bias=0.06, hpf=35, inter1=6000, inter2=5500, bass_f=70,
+         mid_f=600, mid_q=0.6, mid_off=-2.0, treb_f=2200, pres_f=4000, depth=(60, 2.0), sag=0.6),
+    dict(name="Tweed Bass 59", head=0.4, inspired="Fender Bassman 5F6-A", skin="blackface", brand="Fender", model="Bassman 5F6-A",
+         stages=1, gain_db=(2, 30), bias=0.12, hpf=40, inter1=7000, inter2=6000, bass_f=90,
+         mid_f=500, mid_q=0.7, mid_off=1.0, treb_f=2600, pres_f=3500, depth=(70, 2.0), sag=0.6),
+    dict(name="Hi-Fi Bass", head=0.2, inspired="cabeçotes de baixo modernos (Markbass, GK)", skin="bassdrive", brand="", model="Hi-Fi Bass",
+         stages=1, gain_db=(-4, 16), bias=0.0, hpf=25, inter1=14000, inter2=12000, bass_f=70,
+         mid_f=700, mid_q=0.5, mid_off=-3.0, treb_f=3500, pres_f=7000, depth=(50, 1.0), sag=0.1),
 )
 
 # --------------------------------------------------------------------- gabinetes

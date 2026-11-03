@@ -12,12 +12,12 @@ import numpy as np
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
-from ..dsp.channeleq import CH_EQ_PARAMS, DEFAULT_CH_EQ
+from ..dsp.channeleq import CH_EQ_PARAMS, DEFAULT_CH_EQ, PEAKS
 from ..dsp.filters import biquad
 from ..dsp.padeq import PAD_EQ_PARAMS
 from ..dsp.params import EQ_FREQS, EFFECT_BY_KEY
 from ..dsp.vocal import EQ_FREQS as VOCAL_FREQS, VOCAL_EFFECT_BY_KEY
-from .analyzer import EqGraph, Handle, PAD_HANDLES, Spectrum, _bq_mag
+from .analyzer import EqGraph, Handle, PAD_HANDLES, RTA_MS, Spectrum, _bq_mag
 from .theme import ACCENT, C
 from .widgets import ToggleSwitch
 
@@ -26,7 +26,11 @@ VOCAL_HANDLES = (Handle("Graves", gain_key="low", fixed_freq=VOCAL_FREQS["low"])
                  Handle("Presença", gain_key="presence", fixed_freq=VOCAL_FREQS["presence"]),
                  Handle("Brilho", gain_key="air", fixed_freq=VOCAL_FREQS["air"]),
                  Handle("Corte agudo", freq_key="highcut"))
-TIP_POINTS = "Arraste os pontos direto na curva · roda do mouse nos Médios: largura · duplo-clique: volta ao padrão"
+# Layers e Master: 2 cortes, 2 prateleiras e 6 bandas de pico
+CH_HANDLES = (Handle("Corte", freq_key="lowcut"), Handle("Graves", freq_key="low_f", gain_key="low"),
+              *[Handle(str(n), freq_key=f"{k}_f", gain_key=k, q_key=f"{k}_q") for n, (k, _) in enumerate(PEAKS, 1)],
+              Handle("Agudos", freq_key="high_f", gain_key="high"), Handle("Corte", freq_key="highcut"))
+TIP_POINTS = "Arraste os pontos direto na curva · roda do mouse num ponto: largura · duplo-clique: volta ao padrão"
 TIP_BANDS = "Arraste as bandas na vertical · duplo-clique: zera a banda"
 
 
@@ -155,7 +159,7 @@ class PadTarget:
 class ChannelTarget:
     """Layer ou Master: o EQ de pista (dsp/channeleq.py)."""
     bands = ()
-    handles = PAD_HANDLES
+    handles = CH_HANDLES
     params = CH_EQ_PARAMS
 
     def __init__(self, win, which):
@@ -239,9 +243,10 @@ class EqPanel(QWidget):
         self.graph.setMinimumHeight(80)
         self.graph.bandMoved.connect(self._band_moved)
         self.graph.handleMoved.connect(self._handle_moved)
+        self.graph.pointInfo.connect(self._point_info)
         lay.addWidget(self.graph, 1)
         self.timer = QTimer(self)
-        self.timer.setInterval(50)
+        self.timer.setInterval(RTA_MS)
         self.timer.timeout.connect(self._tick)
         self.refresh_targets()
         self.select(self.target_id)
@@ -299,16 +304,19 @@ class EqPanel(QWidget):
         g.bands = list(t.bands)
         g.gains = [0.0] * len(g.bands)
         g.set_handles(t.handles, t.params)
-        g.rta_in = g.rta_out = None
-        g.setToolTip(TIP_BANDS if t.bands else TIP_POINTS)
-        self.hint.setText(g.toolTip())
-        self.hint.setToolTip(g.toolTip())
+        g.rta_in = g.rta_out = g.rta_peak = None
+        self.tip = TIP_BANDS if t.bands else TIP_POINTS
+        self.hint.setText(self.tip)
+        self.hint.setToolTip(self.tip)
         if self.spec_out is not None:
-            self.spec_in.level[:] = -120.0
-            self.spec_out.level[:] = -120.0
+            self.spec_in.reset()
+            self.spec_out.reset()
         eng.rta_clear()
         self._sig = None
         self.refresh()
+
+    def _point_info(self, text):
+        self.hint.setText(text or self.tip)       # o ponto sob o mouse: nome, Hz, dB e largura
 
     # ------------------------------------------------------------------ mexer
     def _toggled(self, on):
@@ -384,13 +392,14 @@ class EqPanel(QWidget):
             self._release()
         if not want or eng.stream is None:
             if g.rta_out is not None or g.rta_in is not None:
-                g.rta_in = g.rta_out = None
+                g.rta_in = g.rta_out = g.rta_peak = None
                 g.update()
             return
         if self.spec_out is None or self.spec_out.fs != eng.fs:
             self.spec_out, self.spec_in = Spectrum(eng.fs), Spectrum(eng.fs)
         g.rta_out = ((self.spec_out.freqs, self.spec_out.update(eng.rta_out, eng.rta_pos_out))
                      if self.show_out.isChecked() else None)
+        g.rta_peak = (self.spec_out.freqs, self.spec_out.peak) if self.show_out.isChecked() else None
         g.rta_in = ((self.spec_in.freqs, self.spec_in.update(eng.rta_in, eng.rta_pos_in))
                     if self.show_in.isChecked() else None)
         g.update()

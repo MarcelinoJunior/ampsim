@@ -51,6 +51,7 @@ KNOB_SIZES = {
     "medium": (80, 96, 24.0, 30, 62, 78),
     "normal": (66, 84, 20.0, 26, 50, 65),
     "small": (58, 68, 15.0, 19, 37, 51),
+    "analog": (58, 71, 15.0, 22, 40, 54),     # small com espaço para a escala 0-10 em volta (canal da trilha)
 }
 
 
@@ -172,7 +173,7 @@ class Knob(QWidget):
         else:
             _, _, r, cy, ly, vy = KNOB_SIZES[self.size_mode]
             c = QPointF(w / 2, cy)
-        if self.style != "arc" and self.size_mode == "normal":
+        if self.style != "arc" and self.size_mode in ("normal", "analog"):
             self._paint_amp_knob(qp, c, r)
             return
         thick = max(3.0, r * 0.17)

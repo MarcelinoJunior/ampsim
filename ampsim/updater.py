@@ -242,6 +242,12 @@ def apply(info, root=ROOT, download=None):
                 notes.append("não foi possível atualizar as bibliotecas; rode instalar.bat")
         else:
             notes.append("bibliotecas novas: rode instalar.bat")
+    # versão nova pode trazer capturas de amp novas (o instalador .exe já vem com elas)
+    py = root / ".venv" / "Scripts" / "python.exe"
+    if py.exists() and (root / "tools" / "baixar_extras.py").exists():
+        r = _run([str(py), "tools/baixar_extras.py", "--capturas"], root, timeout=300)
+        if r.returncode != 0:
+            notes.append("não foi possível baixar as capturas novas; rode instalar.bat")
     return notes
 
 

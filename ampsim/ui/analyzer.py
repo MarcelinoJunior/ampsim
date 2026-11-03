@@ -1,10 +1,11 @@
 """Curvas de EQ e analisador de espectro (RTA) para as abas de guitarra/baixo e o pad contínuo."""
 import dataclasses
 import math
+import time
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
     QVBoxLayout, QWidget,
@@ -19,6 +20,9 @@ from .widgets import Knob, ToggleSwitch
 
 F_LO, F_HI = 20.0, 20000.0
 GRID_F = (50, 100, 200, 500, 1000, 2000, 5000, 10000)
+RTA_TOP, RTA_BOTTOM = -6.0, -90.0        # faixa do RTA na tela (dB)
+RTA_TILT = 3.0                           # dB por oitava em torno de 1 kHz: música (e ruído rosa) fica "reta"
+RTA_MS = 33                              # ritmo do analisador
 
 
 def _fx(f, x0, w):
@@ -27,6 +31,10 @@ def _fx(f, x0, w):
 
 def _fpos(x, x0, w):
     return F_LO * (F_HI / F_LO) ** min(max((x - x0) / w, 0.0), 1.0)
+
+
+def _hz_text(f):
+    return f"{f / 1000:.2f} kHz".replace(".", ",") if f >= 1000 else f"{f:.0f} Hz"
 
 
 class Handle:
@@ -58,30 +66,71 @@ def _bq_mag(c, z):
     return np.abs((b0 + b1 * z + b2 * z * z) / (1.0 + a1 * z + a2 * z * z))
 
 
-class Spectrum:
-    """FFT com janela de Hann, suavizada em ~1/6 de oitava sobre eixo log; decaimento suave."""
+class _Fft:
+    """Uma FFT com janela de Hann, reduzida às bandas de ~1/6 de oitava do eixo log. Banda mais estreita que
+    a resolução da FFT (graves) é interpolada entre as raias: a curva não vira escadinha."""
 
-    def __init__(self, fs, n_points=160):
-        self.fs = fs
-        self.freqs = np.geomspace(F_LO, F_HI, n_points)
-        self.win = np.hanning(RTA_N)
+    def __init__(self, fs, n, freqs):
+        self.n = n
+        self.win = np.hanning(n)
         self.norm = 2.0 / self.win.sum()
-        bins = np.fft.rfftfreq(RTA_N, 1.0 / fs)
-        lo = np.searchsorted(bins, self.freqs * 2 ** (-1 / 12))
-        hi = np.maximum(np.searchsorted(bins, self.freqs * 2 ** (1 / 12)), lo + 1)
-        self.edges = np.stack([lo, hi], axis=1)
-        self.level = np.full(n_points, -120.0)
+        self.bins = np.fft.rfftfreq(n, 1.0 / fs)
+        self.freqs = freqs
+        lo = np.searchsorted(self.bins, freqs * 2 ** (-1 / 12))
+        hi = np.searchsorted(self.bins, freqs * 2 ** (1 / 12))
+        self.lo, self.hi = lo, np.minimum(hi, len(self.bins))
+        self.narrow = (self.hi - self.lo) < 2
 
-    def update(self, ring, pos):
-        x = np.roll(ring, -pos) * self.win
-        mag = np.abs(np.fft.rfft(x)) * self.norm
+    def bands(self, x):
+        """Potência média por banda em dB."""
+        mag = np.abs(np.fft.rfft(x[-self.n:] * self.win)) * self.norm
         p = mag * mag
         c = np.concatenate(([0.0], np.cumsum(p)))
-        lo, hi = self.edges[:, 0], np.minimum(self.edges[:, 1], len(p))
-        band = (c[hi] - c[lo]) / np.maximum(hi - lo, 1)
-        db = 10.0 * np.log10(band + 1e-14)
-        # sobe na hora, desce devagar (fica legível)
-        self.level = np.where(db > self.level, db, self.level - 1.2)
+        band = (c[self.hi] - c[self.lo]) / np.maximum(self.hi - self.lo, 1)
+        band[self.narrow] = np.interp(self.freqs[self.narrow], self.bins, p)
+        return 10.0 * np.log10(band + 1e-14)
+
+
+class Spectrum:
+    """RTA em tempo real. Duas FFTs: a longa dá definição nos graves; a curta, nos médios e agudos, responde na
+    hora (uma janela de ~43 ms em vez de ~170 ms, que era o que deixava o RTA "atrasado"). Sobe na hora, desce num
+    ritmo constante e guarda a linha de pico. Inclinação de 3 dB/oitava para a música aparecer reta."""
+
+    RELEASE_DB_S = 45.0
+    PEAK_DB_S = 9.0
+    PEAK_HOLD_S = 1.0
+
+    def __init__(self, fs, n_points=220):
+        self.fs = fs
+        self.freqs = np.geomspace(F_LO, F_HI, n_points)
+        self.long = _Fft(fs, RTA_N, self.freqs)
+        self.short = _Fft(fs, RTA_N // 4, self.freqs)
+        # transição entre as duas de 250 a 700 Hz
+        t = np.clip(np.log(self.freqs / 250.0) / np.log(700.0 / 250.0), 0.0, 1.0)
+        self.mix = t * t * (3.0 - 2.0 * t)
+        self.tilt = RTA_TILT * np.log2(self.freqs / 1000.0)
+        self.level = np.full(n_points, -120.0)
+        self.peak = np.full(n_points, -120.0)
+        self.hold = np.zeros(n_points)
+        self._at = None
+
+    def reset(self):
+        self.level[:] = -120.0
+        self.peak[:] = -120.0
+        self.hold[:] = 0.0
+
+    def update(self, ring, pos):
+        now = time.monotonic()
+        dt = 0.033 if self._at is None else min(now - self._at, 0.25)
+        self._at = now
+        x = np.roll(ring, -pos)
+        db = self.long.bands(x) * (1.0 - self.mix) + self.short.bands(x) * self.mix + self.tilt
+        db = np.convolve(np.pad(db, 1, mode="edge"), (0.25, 0.5, 0.25), mode="valid")   # sem serrilhado
+        self.level = np.maximum(db, self.level - self.RELEASE_DB_S * dt)
+        up = self.level >= self.peak
+        self.hold = np.where(up, self.PEAK_HOLD_S, np.maximum(self.hold - dt, 0.0))
+        fall = (self.hold <= 0.0) * self.PEAK_DB_S * dt
+        self.peak = np.where(up, self.level, self.peak - fall)
         return self.level
 
 
@@ -93,6 +142,7 @@ class EqGraph(QWidget):
 
     bandMoved = Signal(int, float)          # índice da banda, ganho em dB
     handleMoved = Signal(dict)              # EQ paramétrico: {parâmetro: valor novo}
+    pointInfo = Signal(str)                 # "Banda 3 · 700 Hz · +4,5 dB · Q 1,2" do ponto sob o mouse ("" = nenhum)
 
     def __init__(self, accent="#e8a33d", db_range=15.0, bands=(), parent=None):
         super().__init__(parent)
@@ -104,6 +154,8 @@ class EqGraph(QWidget):
         self.freqs = np.geomspace(F_LO, F_HI, 240)
         self.rta_out = None
         self.rta_in = None
+        self.rta_peak = None                # linha de pico do RTA (mesmas frequências do rta_out)
+        self._hover = None                  # posição do mouse (leitura de frequência e nível)
         self._drag = None
         self.handles = []                   # EQ paramétrico: [Handle]
         self.values = {}                    # valores atuais dos parâmetros dos handles
@@ -148,8 +200,45 @@ class EqGraph(QWidget):
     def _y(self, db, r):
         return r.center().y() - db / self.db_range * r.height() / 2
 
-    def _y_rta(self, db, r):                 # RTA: 0 dBFS em cima, -96 embaixo
-        return r.top() + min(max(-db / 96.0, 0.0), 1.0) * r.height()
+    def _y_rta(self, db, r):                 # RTA: RTA_TOP em cima, RTA_BOTTOM embaixo
+        return r.top() + min(max((RTA_TOP - db) / (RTA_TOP - RTA_BOTTOM), 0.0), 1.0) * r.height()
+
+    def point_text(self, h):
+        """Texto do ponto do EQ: nome, frequência, ganho e largura."""
+        v = self.values
+        parts = [h.label if len(h.label) > 1 else f"Banda {h.label}"]
+        f = v.get(h.freq_key, h.fixed_freq) if h.freq_key else h.fixed_freq
+        if f:
+            parts.append(_hz_text(f))
+        if h.gain_key:
+            parts.append(f"{v.get(h.gain_key, 0.0):+.1f} dB".replace(".", ","))
+        if h.q_key:
+            parts.append(f"Q {v.get(h.q_key, 1.0):.1f}".replace(".", ","))
+        return " · ".join(parts)
+
+    def _paint_hover(self, qp, r):
+        """Linha do mouse e a leitura: frequência, ganho da curva e nível do RTA naquele ponto."""
+        x = self._hover.x()
+        if not r.left() <= x <= r.right() or self._hdrag is not None or self._drag is not None:
+            return
+        qp.setPen(QPen(QColor(255, 255, 255, 45), 1))
+        qp.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()))
+        f = _fpos(x, r.left(), r.width())
+        parts = [_hz_text(f)]
+        lf = math.log(f)
+        if self.curve is not None:
+            parts.append("EQ " + f"{float(np.interp(lf, np.log(self.freqs), self.curve)):+.1f} dB".replace(".", ","))
+        if self.rta_out is not None:
+            fr, lv = self.rta_out
+            parts.append("RTA " + f"{float(np.interp(lf, np.log(fr), lv)):.0f} dB")
+        text = " · ".join(parts)
+        w = qp.fontMetrics().horizontalAdvance(text) + 12
+        box = QRectF(min(max(x + 8, r.left()), r.right() - w), r.top() + 2, w, 15)
+        qp.setPen(Qt.NoPen)
+        qp.setBrush(QColor(10, 14, 22, 215))
+        qp.drawRoundedRect(box, 3, 3)
+        qp.setPen(QColor("#e6edf8"))
+        qp.drawText(box, Qt.AlignCenter, text)
 
     def paintEvent(self, _):
         qp = QPainter(self)
@@ -176,27 +265,34 @@ class EqGraph(QWidget):
             qp.drawText(QRectF(x - 20, r.bottom() + 2, 40, 12), Qt.AlignCenter,
                         f"{g // 1000}k" if g >= 1000 else str(g))
         if self.rta_out is not None or self.rta_in is not None:
-            qp.setPen(QColor("#5f6670"))             # escala do RTA (dBFS) à direita
+            qp.setPen(QColor("#5f6670"))             # escala do RTA à direita
             for d in (-24, -48, -72):
                 y = self._y_rta(d, r)
-                qp.drawText(QRectF(r.right() - 60, y - 13, 56, 12), Qt.AlignRight, f"{d} dBFS")
-        for data, color, fill in ((self.rta_in, QColor(150, 160, 175, 150), None),
-                                  (self.rta_out, QColor(self.accent), QColor(self.accent.red(), self.accent.green(),
-                                                                            self.accent.blue(), 45))):
+                qp.drawText(QRectF(r.right() - 60, y - 13, 56, 12), Qt.AlignRight, f"{d} dB")
+        a = self.accent
+        fill = QLinearGradient(0, r.top(), 0, r.bottom())
+        fill.setColorAt(0.0, QColor(a.red(), a.green(), a.blue(), 110))
+        fill.setColorAt(1.0, QColor(a.red(), a.green(), a.blue(), 12))
+        for data, color, brush, width in ((self.rta_in, QColor(190, 198, 210, 150), None, 1.0),
+                                          (self.rta_peak, QColor(a.red(), a.green(), a.blue(), 120), None, 1.0),
+                                          (self.rta_out, QColor(a), fill, 1.4)):
             if data is None:
                 continue
             freqs, lv = data
+            lv = np.asarray(lv)
+            if lv.max() < RTA_BOTTOM:                # silêncio: sem risco parado no fundo do gráfico
+                continue
             path = QPainterPath()
             for k, (fq, d) in enumerate(zip(freqs, lv)):
                 pt = QPointF(_fx(fq, r.left(), r.width()), self._y_rta(d, r))
                 path.lineTo(pt) if k else path.moveTo(pt)
-            if fill is not None:
+            if brush is not None:
                 area = QPainterPath(path)
                 area.lineTo(r.right(), r.bottom())
                 area.lineTo(r.left(), r.bottom())
                 area.closeSubpath()
-                qp.fillPath(area, fill)
-            qp.setPen(QPen(color, 1.2))
+                qp.fillPath(area, brush)
+            qp.setPen(QPen(color, width))
             qp.drawPath(path)
         if self.curve is not None:
             path = QPainterPath()
@@ -223,6 +319,8 @@ class EqGraph(QWidget):
             # o nome não sai da tela nos pontos da ponta (Corte agudo em 20 kHz)
             tx = min(max(c.x() - 40, 0.0), self.width() - 80.0)
             qp.drawText(QRectF(tx, ty, 80, 13), Qt.AlignCenter, h.label)
+        if self._hover is not None:
+            self._paint_hover(qp, r)
 
     def _band_at(self, pos):
         r = self._area()
@@ -241,6 +339,12 @@ class EqGraph(QWidget):
         self._drag = self._band_at(e.position())
         self.mouseMoveEvent(e)
 
+    def leaveEvent(self, e):
+        self._hover = None
+        self.pointInfo.emit("")
+        self.update()
+        super().leaveEvent(e)
+
     def _move_handle(self, h, pos):
         r = self._area()
         out = {}
@@ -252,6 +356,7 @@ class EqGraph(QWidget):
         if out:
             self.values.update(out)
             self.handleMoved.emit(out)
+            self.pointInfo.emit(self.point_text(h))
             self.update()
 
     def wheelEvent(self, e):
@@ -263,15 +368,19 @@ class EqGraph(QWidget):
         out = {h.q_key: round(self._clamp(h.q_key, q), 2)}
         self.values.update(out)
         self.handleMoved.emit(out)
+        self.pointInfo.emit(self.point_text(h))
         self.update()
 
     def mouseMoveEvent(self, e):
+        self._hover = e.position()
+        self.update()
         if self.handles:
             if self._hdrag is not None:
                 self._move_handle(self.handles[self._hdrag], e.position())
                 return
             i = self._handle_at(e.position())
             h = self.handles[i] if i is not None else None
+            self.pointInfo.emit(self.point_text(h) if h is not None else "")
             if h is None:
                 self.setCursor(Qt.ArrowCursor)
             elif h.freq_key and h.gain_key:
@@ -357,7 +466,7 @@ class TrackAnalyzer(QFrame):
         self.dialog = None
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
-        self.timer.start(50)
+        self.timer.start(RTA_MS)
 
     def track(self):
         return self.page.track()
@@ -424,7 +533,7 @@ class TrackAnalyzer(QFrame):
             eng.rta_track = None
         if not want or eng.stream is None:
             if self.graph.rta_out is not None or self.graph.rta_in is not None:
-                self.graph.rta_out = self.graph.rta_in = None
+                self.graph.rta_out = self.graph.rta_in = self.graph.rta_peak = None
                 self.graph.update()
             return
         if self.spec_out is None or self.spec_out.fs != eng.fs:
@@ -432,6 +541,7 @@ class TrackAnalyzer(QFrame):
         g = self.graph
         g.rta_out = ((self.spec_out.freqs, self.spec_out.update(eng.rta_out, eng.rta_pos_out))
                      if self.show_rta.isChecked() else None)
+        g.rta_peak = (self.spec_out.freqs, self.spec_out.peak) if self.show_rta.isChecked() else None
         g.rta_in = ((self.spec_in.freqs, self.spec_in.update(eng.rta_in, eng.rta_pos_in))
                     if self.show_in.isChecked() else None)
         g.update()

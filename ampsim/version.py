@@ -6,7 +6,7 @@ O atualizador lê este arquivo no GitHub para dizer qual versão chegou.
 """
 import re
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 CHANNEL = ""          # "" quando sair da fase de testes
 
 PROJECT = "AmpSim"

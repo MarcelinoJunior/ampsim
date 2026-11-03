@@ -235,6 +235,20 @@ class NamModel:
         self.p += n
 
 
+# As capturas não têm calibração (nenhuma traz o volume nos metadados): uma limpa sai até 25 dB mais baixa que uma
+# com distorção. Saída sugerida ao escolher a captura na lista, para todas ficarem no mesmo volume.
+CAPTURE_TRIM_DB = {
+    "Baixo - Tech21 dUg DP3X (drive)": 3.5, "EVH 5150 Block Letter (boost)": 5, "EVH 5150 Block Letter": 3.5,
+    "Engl Savage": 3.5, "Fender Twin Reverb (limpo)": 25, "Friedman Dirty Shirley (crunch)": 0.5,
+    "Friedman Dirty Shirley (limpo)": 7.5, "Laney GH100 Crunch": 2, "Magnatone Super 59 (limpo)": 25,
+    "Magnatone Super 59 (pushed)": 1.5, "Marshall JCM2000 Clean": 13.5, "Marshall JCM2000 Crunch": 3,
+    "Marshall JCM2000 Lead": -1, "Marshall JCM900 Lead": 4, "Marshall JVM Clean": 16, "Marshall JVM Crunch": 4,
+    "Marshall JVM Lead": 2, "Mesa Boogie Mark IV": -2.5, "Orange Rockerverb": 0.5, "Peavey 6505+ Red": 1.5,
+    "Peavey JSX Ultra": 1, "Soldano SLO pedal (crunch)": -1.5, "Splawn Pro Mod (rock)": 1,
+    "Vox AC15 Crunch": 10.5, "Vox AC15 Top Boost": 2.5,
+}
+
+
 def capture_dirs():
     from ..storage import APP_DIR
 
