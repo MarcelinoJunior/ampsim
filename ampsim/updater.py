@@ -1,9 +1,10 @@
 """Atualização automática a partir do GitHub (MarcelinoJunior/ampsim).
 
 Três jeitos de instalação:
-- instalado pelo AmpSim-Setup.exe (programa "congelado"): procura nas Releases do GitHub um
-  instalador mais novo, baixa, confere o SHA-256 e, no "Reiniciar", roda o instalador em silêncio
-  (ele fecha o AmpSim, atualiza e abre de novo);
+- instalado pelo AmpSim-Setup.exe (programa "congelado"): procura nas Releases do GitHub uma versão
+  mais nova, baixa, confere o SHA-256 e aplica no "Reiniciar". Se a Release tem pacote leve para as
+  bibliotecas deste computador, troca só o código (light_update.py); senão, roda o instalador em
+  silêncio (ele fecha o AmpSim, atualiza e abre de novo);
 - clonado com git: `git fetch` + `git merge --ff-only`, com o login do GitHub que o git já usa
   (funciona com o repositório privado); nunca sobrescreve mudanças locais: se a cópia tiver
   commits que o GitHub não tem, não mexe em nada;
@@ -18,9 +19,11 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -38,8 +41,19 @@ MAX_ZIP = 60 * 1024 * 1024
 RELEASES_URL = f"https://api.github.com/repos/{REPO}/releases?per_page=30"
 SETUP_PREFIX = "AmpSim-Setup-"
 MAX_SETUP = 1024 * 1024 * 1024
-PENDING = {"installer": None}         # instalador baixado esperando o "Reiniciar para atualizar"
+LIGHT_PREFIX = "AmpSim-Leve-"         # pacote leve: AmpSim-Leve-<versão>-<base>.zip
+LIGHT_RE = re.compile(r"AmpSim-Leve-(.+)-([0-9a-f]{12})\.zip")
+MAX_LIGHT = 200 * 1024 * 1024
+BASE_FILE = "base_id.txt"             # em _internal: as bibliotecas desta instalação (ver light_update.py)
+LIGHT_FAILED_FILE = "atualizacao-leve-falhou.txt"
+APPLY_ARG = "--aplicar-atualizacao"
+# o que foi baixado e espera o "Reiniciar para atualizar"
+PENDING = {"installer": None, "light": None}
 NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0  # git/pip sem abrir console
+LOG_FILE = "atualizacao.log"
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_VALUE = "AmpSim Atualizacao"      # entrada que confere ao ligar o computador (ver boot_update.py)
+BOOT_ARG = "--verificar-atualizacao"
 
 
 @dataclass
@@ -54,6 +68,7 @@ class UpdateInfo:
     notes: list = field(default_factory=list)
     version: str = ""                 # número da versão nova (ampsim/version.py no GitHub)
     asset: dict = None                # modo exe: instalador da Release (url, tamanho, sha256)
+    light: dict = None                # modo exe: pacote leve para esta instalação, se houver
 
     def label(self):
         return f"{self.version} ({self.remote[:7]})" if self.version else self.remote[:7]
@@ -79,7 +94,6 @@ def install_mode(root=ROOT):
 
 def version_key(v):
     """"1.0.0-beta" -> (1, 0, 0, 0); "1.0.0" -> (1, 0, 0, 1): a estável vem depois da beta."""
-    import re
     m = re.match(r"v?(\d+)\.(\d+)\.(\d+)(.*)", v or "")
     if not m:
         return (0, 0, 0, 0)
@@ -92,29 +106,114 @@ def local_version():
 
 
 def latest_installer(fetch=None):
-    """O AmpSim-Setup-<versão>.exe mais novo das Releases (ou None)."""
+    """O AmpSim-Setup-<versão>.exe mais novo das Releases (ou None), com os pacotes leves da mesma versão."""
     data = json.loads((fetch or (lambda: _http_get(RELEASES_URL, 8, 4_000_000)))())
     best = None
+    lights = {}
     for rel in data if isinstance(data, list) else []:
         if rel.get("draft"):
             continue
         for a in rel.get("assets", []):
             name = a.get("name", "")
+            digest = a.get("digest") or ""
+            sha256 = digest.split(":", 1)[1] if digest.startswith("sha256:") else ""
+            url, size = a.get("browser_download_url", ""), a.get("size", 0)
             if name.startswith(SETUP_PREFIX) and name.endswith(".exe"):
                 ver = name[len(SETUP_PREFIX):-4]
                 if best is None or version_key(ver) > version_key(best["version"]):
-                    digest = a.get("digest") or ""
-                    best = dict(version=ver, url=a.get("browser_download_url", ""), size=a.get("size", 0),
-                                sha256=digest.split(":", 1)[1] if digest.startswith("sha256:") else "",
+                    best = dict(version=ver, url=url, size=size, sha256=sha256,
                                 name=rel.get("name") or rel.get("tag_name", ""), date=rel.get("published_at", ""))
+            elif m := LIGHT_RE.fullmatch(name):
+                lights.setdefault(m.group(1), {})[m.group(2)] = dict(version=m.group(1), file=name, url=url,
+                                                                     size=size, sha256=sha256)
+    if best:
+        best["lights"] = lights.get(best["version"], {})
     return best
 
 
-def _http_get(url, timeout, limit=None):
+def installed_base(root=ROOT):
+    """A base desta instalação ("" = instalação sem atualização leve)."""
+    try:
+        return (Path(root) / BASE_FILE).read_text(encoding="ascii").strip()
+    except (OSError, ValueError):
+        return ""
+
+
+def light_failed_version():
+    """A versão cujo pacote leve já falhou neste computador: ela vem pelo instalador completo."""
+    from .storage import APP_DIR
+    try:
+        return (APP_DIR / LIGHT_FAILED_FILE).read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return ""
+
+
+def mark_light_failed(version):
+    from .storage import APP_DIR
+    try:
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        (APP_DIR / LIGHT_FAILED_FILE).write_text(version, encoding="utf-8")
+    except OSError as exc:
+        log(f"não foi possível guardar a falha da atualização leve: {exc}")
+
+
+def _usable_light(best, root):
+    """O pacote leve que serve aqui: mesma base, com SHA-256 para conferir e sem falha anterior."""
+    light = best.get("lights", {}).get(installed_base(root))
+    if light and light["sha256"] and light_failed_version() != best["version"]:
+        return light
+    return None
+
+
+def log(text):
+    """Registro em %APPDATA%\\AmpSim\\atualizacao.log: mostra por que um computador não atualizou."""
+    from .storage import APP_DIR
+    try:
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        path = APP_DIR / LOG_FILE
+        if path.exists() and path.stat().st_size > 200_000:
+            path.unlink()
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} [{local_version()}] {text}\n")
+    except OSError:
+        pass
+
+
+def set_boot_check(on):
+    """Liga ou desliga a conferência ao ligar o computador. Só no programa instalado: clone git e ZIP
+    (e os testes) não mexem no registro do Windows."""
+    if not getattr(sys, "frozen", False) or sys.platform != "win32":
+        return
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            if on:
+                winreg.SetValueEx(key, RUN_VALUE, 0, winreg.REG_SZ, f'"{sys.executable}" {BOOT_ARG}')
+            else:
+                try:
+                    winreg.DeleteValue(key, RUN_VALUE)
+                except FileNotFoundError:
+                    pass
+    except OSError as exc:
+        log(f"não foi possível gravar a entrada de inicialização: {exc}")
+
+
+def _http_get(url, timeout, limit=None, progress=None):
     req = urllib.request.Request(url, headers={"User-Agent": "AmpSim-updater",
                                                "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:     # noqa: S310 - URL fixa do GitHub
-        data = r.read(limit + 1 if limit else -1)
+        if progress is None:
+            data = r.read(limit + 1 if limit else -1)
+        else:
+            total = int(r.headers.get("Content-Length") or 0)
+            parts, done = [], 0
+            while chunk := r.read(256 * 1024):
+                parts.append(chunk)
+                done += len(chunk)
+                progress(done, total)
+                if limit and done > limit:
+                    break
+            data = b"".join(parts)
     if limit and len(data) > limit:
         raise RuntimeError("download grande demais")
     return data
@@ -156,6 +255,7 @@ def check(root=ROOT, remote=remote_commit):
             info.available = True
             info.remote = info.version = best["version"]
             info.message, info.date, info.asset = best["name"], best["date"], best
+            info.light = _usable_light(best, root)
         return info
     if info.mode == "git":
         try:
@@ -220,12 +320,18 @@ def extract_update(data, root, expected_sha=""):
     return sha or expected_sha
 
 
-def apply(info, root=ROOT, download=None):
-    """Baixa e instala a versão `info.remote`. -> lista de avisos (vazia = tudo certo)."""
+def apply(info, root=ROOT, download=None, progress=None):
+    """Baixa e instala a versão `info.remote`. -> lista de avisos (vazia = tudo certo).
+    `progress(feito, total)` acompanha o download do instalador ou do pacote leve."""
     root = Path(root)
     notes = []
     if info.mode == "exe":
-        return [_download_installer(info.asset, download)]
+        if info.light:
+            try:
+                return [_download_light(info.light, download, progress)]
+            except Exception as exc:  # noqa: BLE001 - o instalador completo ainda pode funcionar
+                log(f"pacote leve não baixou ({exc}): baixando o instalador completo")
+        return [_download_installer(info.asset, download, progress)]
     req_before = _requirements_hash(root)
     if info.mode == "git":
         _git(root, "merge", "--ff-only", f"origin/{BRANCH}", timeout=120)
@@ -251,16 +357,28 @@ def apply(info, root=ROOT, download=None):
     return notes
 
 
-def _download_installer(asset, download=None):
+def _download_installer(asset, download=None, progress=None):
     """Baixa o instalador novo para a pasta temporária e confere o SHA-256. -> aviso para a tela."""
     import tempfile
-    data = (download or (lambda: _http_get(asset["url"], 120, MAX_SETUP)))()
+    data = (download or (lambda: _http_get(asset["url"], 120, MAX_SETUP, progress)))()
     if asset.get("sha256") and hashlib.sha256(data).hexdigest() != asset["sha256"]:
         raise RuntimeError("o instalador baixado não confere")
     path = Path(tempfile.gettempdir()) / f"{SETUP_PREFIX}{asset['version']}.exe"
     path.write_bytes(data)
-    PENDING["installer"] = str(path)
+    PENDING.update(installer=str(path), light=None)
     return "o instalador termina a atualização ao reiniciar"
+
+
+def _download_light(asset, download=None, progress=None):
+    """Baixa o pacote leve para a pasta temporária e confere o SHA-256. -> aviso para a tela."""
+    import tempfile
+    data = (download or (lambda: _http_get(asset["url"], 120, MAX_LIGHT, progress)))()
+    if hashlib.sha256(data).hexdigest() != asset["sha256"]:
+        raise RuntimeError("o pacote leve baixado não confere")
+    path = Path(tempfile.gettempdir()) / asset["file"]
+    path.write_bytes(data)
+    PENDING.update(light=str(path), installer=None)
+    return "a troca leva pouco tempo ao reiniciar"
 
 
 RAW_VERSION_URL = f"https://raw.githubusercontent.com/{REPO}/{BRANCH}/ampsim/version.py"
@@ -282,19 +400,28 @@ def remote_version(info, root=ROOT):
     return parse_version(src)
 
 
-def check_and_apply(root=ROOT, auto=True, remote=remote_commit, download=None):
-    """Usado pela interface (numa thread). -> UpdateInfo (notes preenchido se instalou)."""
+def check_and_apply(root=ROOT, auto=True, remote=remote_commit, download=None, on_found=None, progress=None):
+    """Usado pela interface (numa thread). -> UpdateInfo (notes preenchido se instalou).
+    `on_found(info)` avisa antes de começar a baixar: o download do instalador leva minutos."""
     info = check(root, remote)
     if info.available:
         info.version = remote_version(info, root)
+        log(f"ao abrir: versão {info.label()} disponível")
+    else:
+        log(f"ao abrir: nada novo ({info.reason or 'já está na versão mais nova'})")
     if info.available and auto:
-        info.notes = apply(info, root, download) or ["ok"]
+        if on_found:
+            on_found(info)
+        info.notes = apply(info, root, download, progress) or ["ok"]
     return info
 
 
 def restart_command(root=ROOT):
-    """Comando para abrir o AmpSim de novo depois de atualizar (exe: roda o instalador em silêncio,
-    que fecha, atualiza e abre o AmpSim de novo)."""
+    """Comando para abrir o AmpSim de novo depois de atualizar (exe: aplica o pacote leve ou roda o
+    instalador em silêncio; os dois atualizam e abrem o AmpSim de novo)."""
+    if PENDING["light"]:
+        return ([sys.executable, APPLY_ARG, PENDING["light"], str(os.getpid())],
+                str(Path(sys.executable).parent))
     if PENDING["installer"]:
         return [PENDING["installer"], "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], str(root)
     if getattr(sys, "frozen", False):

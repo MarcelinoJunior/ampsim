@@ -673,6 +673,7 @@ class Instruments:
             old.close()
         self._cp.clear()
         self.cont_key = None
+        self._sync_vocal_key()
         if not available():
             self.error = "Timbres não instalados: rode tools\\baixar_extras.py"
             return
@@ -1079,6 +1080,7 @@ class Instruments:
             self.sf.noteon(ch, n, vel)
         self._cp[ch] = [0.0, 127.0, notes]
         self.cont_key = key
+        self._sync_vocal_key()
 
     def stop_cont_pad(self, immediate=False):
         for ch, st in list(self._cp.items()):
@@ -1088,10 +1090,18 @@ class Instruments:
                     self.sf.noteoff(ch, n)
                 del self._cp[ch]
         self.cont_key = None
+        self._sync_vocal_key()
+
+    def _sync_vocal_key(self):
+        """Autotune em "Seguir o tom do pad": só vale com o pad parado num tom. Seguindo os acordes, o tom do pad
+        é o do acorde, não o da música, e a escala dele desafinaria a voz: aí o Autotune aceita qualquer nota."""
+        key = self.cont_key if self.pad_follow == PAD_FOLLOW[0] else None
+        self.engine.tracks["vocal"].set_pad_root(KEY_NAMES.index(key) if key in KEY_NAMES else None)
 
     def set_pad_follow(self, mode):
         if mode in PAD_FOLLOW:
             self.pad_follow = mode
+            self._sync_vocal_key()
             self._chord_at = None
             self._chord_pending = None
             self.on_change()
@@ -1731,6 +1741,7 @@ class Instruments:
         self.apply_channel_eq()
         if st.get("pad_follow") in PAD_FOLLOW:
             self.pad_follow = st["pad_follow"]
+            self._sync_vocal_key()
         met = st.get("metronome")
         if isinstance(met, dict):
             m = self.engine.metronome

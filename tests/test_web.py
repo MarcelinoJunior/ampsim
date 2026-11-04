@@ -1475,3 +1475,41 @@ def test_short_portrait_phone_keeps_drum_pads_above_tabs():
     key = int(re.search(r"\.key \{ min-height: (\d+)px", block).group(1))
     assert tabs <= 52 and rows <= 96 and key >= 34                # ainda dá para tocar com o dedo
     assert "body.notabs { --tabs-h: 0px; }" in block               # sessão de uma tela só: sem barra
+
+
+def test_vocal_screen_tune_harmony_and_talk(win, app):
+    port = serve(win)
+    v = win.engine.tracks["vocal"]
+    page = win.track_pages["vocal"]
+    win.tabs.setCurrentWidget(page)                       # a aba aberta no PC acompanha na hora
+    p = Page(port)
+    p.until("auth")
+    drain(app, p)
+    st = p.state["vocal"]
+    keys = [f["k"] for f in st["efeitos"]]
+    assert "tune" in keys and "harmony" in keys
+    tune = next(f for f in st["efeitos"] if f["k"] == "tune")
+    assert tune["curto"] == "Autotune"
+    assert {x["k"] for x in tune["params"]} == {"key", "scale", "speed", "amount", "tolerance"}
+    key = next(x for x in tune["params"] if x["k"] == "key")
+    assert key["opcoes"][0].startswith("Sem tom") and "G" in key["opcoes"]
+    assert st["fala"] is False and st["nota"] == ""
+    # escolhe o tom e liga pelo celular; a aba acompanha
+    p.cmd("efeito_param", trilha="vocal", efeito="tune", param="key", valor=key["opcoes"].index("G"))
+    assert wait(app, lambda: v.tune_key_text() == "G maior")
+    p.cmd("efeito_on", trilha="vocal", efeito="tune", on=True)
+    assert wait(app, lambda: v.values["tune"]["on"])
+    assert wait(app, lambda: page.panel_by_key["tune"].led.isChecked())
+    # modo fala
+    p.cmd("trilha_fala", trilha="vocal", on=True)
+    assert wait(app, lambda: v.values["track"]["talk"])
+    drain(app, p)
+    assert p.state["vocal"]["fala"] is True and page.talk_btn.isChecked()
+    p.cmd("trilha_fala", trilha="vocal", on=False)
+    assert wait(app, lambda: not v.values["track"]["talk"])
+    # lixo não muda nada; só a Vocal tem modo fala
+    p.cmd("trilha_fala", trilha="vocal", on="sim")
+    p.cmd("trilha_fala", trilha="guitar", on=True)
+    drain(app, p)
+    assert not v.values["track"]["talk"]
+    assert "trilha_fala" in open(os.path.join(str(STATIC), "app.js"), encoding="utf-8").read()

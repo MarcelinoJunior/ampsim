@@ -14,6 +14,9 @@ NAV = (("guitar", "Guitarra", "guitar"), ("bass", "Baixo", "bass"), ("pads", "Pa
        ("vocal", "Vocal", "mic"))
 
 
+PRESET_W, PRESET_W_TIGHT = 190, 115       # lista de presets da barra: normal e com o botão de atualização em tela estreita
+
+
 class _Dot(QWidget):
     def __init__(self):
         super().__init__()
@@ -155,7 +158,7 @@ class TopBar(QFrame):
         self.prev_btn = self._icon_btn("left", "Preset anterior", lambda: self.presetStep.emit(-1))
         prow.addWidget(self.prev_btn)
         self.preset_stack = QStackedWidget()
-        self.preset_stack.setFixedWidth(190)
+        self.preset_stack.setFixedWidth(PRESET_W)
         self.preset_stack.widgetAdded.connect(self._watch_preset_combo)
         prow.addWidget(self.preset_stack)
         self.next_btn = self._icon_btn("right", "Próximo preset", lambda: self.presetStep.emit(1))
@@ -172,6 +175,7 @@ class TopBar(QFrame):
         self.update_btn.setFocusPolicy(Qt.NoFocus)
         self.update_btn.setMinimumHeight(38)
         self.update_btn.setVisible(False)
+        self._update_text = ("", "")
         lay.addWidget(self.update_btn)
         # teclado/controlador MIDI: à vista no topo (verde = conectado); clique para trocar, procurar e mapear
         self.midi_btn = QPushButton()
@@ -237,12 +241,46 @@ class TopBar(QFrame):
         return QSize(self._min_compact, self.height() or 66)
 
     def resizeEvent(self, e):
+        self._fit_width(e.size().width())
+        super().resizeEvent(e)
+
+    def _fit_width(self, w):
         self._measure()
-        w = e.size().width()
-        want = self.FULL if w >= self._min_full else self.NO_NAV_ICONS if w >= self._min_mid else self.COMPACT
+        btn = self.update_btn
+        extra = 0
+        if not btn.isHidden():                       # o botão de atualização também precisa caber
+            btn.setText(self._update_text[1])
+            extra = max(0, btn.sizeHint().width() + self.layout().spacing() - (PRESET_W - PRESET_W_TIGHT))
+        want = (self.FULL if w >= self._min_full + extra else
+                self.NO_NAV_ICONS if w >= self._min_mid + extra else self.COMPACT)
         if want != getattr(self, "_mode", None):
             self._set_mode(want)
-        super().resizeEvent(e)
+        if btn.isHidden():
+            self.preset_stack.setFixedWidth(PRESET_W)
+            return
+        # sobrando espaço, texto inteiro; apertado, texto curto; bem apertado, lista de presets menor
+        base = {self.FULL: self._min_full, self.NO_NAV_ICONS: self._min_mid, self.COMPACT: self._min_compact}[want]
+        spare = w - base - self.layout().spacing()
+        short_w = btn.sizeHint().width()
+        btn.setText(self._update_text[0])
+        if spare < btn.sizeHint().width():
+            btn.setText(self._update_text[1])
+        self.preset_stack.setFixedWidth(max(PRESET_W_TIGHT, min(PRESET_W, PRESET_W + spare - short_w)))
+
+    def set_update(self, text, short, enabled=True):
+        """Mostra o botão de atualização: `short` é o texto para quando a janela está estreita."""
+        self._update_text = (text, short)
+        self.update_btn.setEnabled(enabled)
+        if self.update_btn.isHidden():                # já no tamanho final: a janela não alarga ao aparecer
+            self.update_btn.setText(short)
+            self.preset_stack.setFixedWidth(PRESET_W_TIGHT)
+            self.update_btn.setVisible(True)
+        self._fit_width(self.width())
+
+    def hide_update(self):
+        self.update_btn.setVisible(False)
+        self.update_btn.setEnabled(True)
+        self._fit_width(self.width())
 
     def _watch_preset_combo(self, i):
         """Lista de presets de uma aba entrou na barra: escolher nela também move o destaque do Banco de

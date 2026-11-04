@@ -40,6 +40,23 @@ a = Analysis(
     module_collection_mode={"ampsim": "py"},
     noarchive=False,
 )
+# o que entra dentro do AmpSim.exe e o pacote leve não consegue trocar (biblioteca atualizada, módulo novo):
+# entra na "base" da instalação, junto com os arquivos da pasta (montar.py e ampsim/light_update.py)
+import hashlib  # noqa: E402
+
+_code = hashlib.sha256()
+with open(SPEC, "rb") as _f:
+    _code.update(_f.read())
+for _name, _path, _kind in sorted(list(a.pure) + list(a.scripts)):
+    if _name != "ampsim" and not _name.startswith("ampsim."):
+        _code.update(_name.encode())
+        if os.path.isfile(_path):             # pacote de namespace não tem arquivo (caminho "-")
+            with open(_path, "rb") as _f:
+                _code.update(_f.read())
+os.makedirs(DISTPATH, exist_ok=True)
+with open(os.path.join(DISTPATH, "base-codigo.txt"), "w", encoding="ascii") as _f:
+    _f.write(_code.hexdigest())
+
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz,

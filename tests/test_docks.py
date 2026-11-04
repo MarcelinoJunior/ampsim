@@ -628,3 +628,42 @@ def test_every_page_fits_minimum_1344x702(app, dirs, page):
         assert w.size().toTuple() == (1344, 702)
     finally:
         close(app, w)
+
+
+@pytest.mark.parametrize("width", [1344, 1366, 1536, 1920])
+def test_update_button_fits_the_top_bar(app, dirs, width):
+    """O botão aparece com o programa aberto: não pode alargar a janela, cortar o texto nem cobrir os presets."""
+    from PySide6.QtCore import QPoint
+
+    from ampsim import updater
+    w = make(app, (width, 728))
+    try:
+        info = updater.UpdateInfo(mode="exe", remote="1.10.0", version="1.10.0", available=True, message="Novidades")
+        tb = w.topbar
+        _settle(app, 3)
+        start = w.width()                             # a janela de ~1344 px pode já abrir um pouco maior
+        order = [tb.power, tb.info, tb.prev_btn, tb.preset_stack, tb.next_btn, tb.save_btn, tb.update_btn,
+                 tb.midi_btn, tb.web_btn]
+
+        def check():
+            _settle(app, 3)
+            assert w.width() == start
+            btn = tb.update_btn
+            assert btn.isVisible() and btn.width() >= btn.sizeHint().width(), btn.text()
+            xs = [(b.mapTo(tb, QPoint(0, 0)).x(), b.width()) for b in order]
+            for (x, wid), (nx, _) in zip(xs, xs[1:]):
+                assert x + wid <= nx, xs
+            assert xs[-1][0] + xs[-1][1] <= tb.width()
+        w._update_found(info)
+        check()
+        w._update_progress(100, 100)
+        check()
+        info.notes = ["ok"]
+        w._update_done(info, "", False)
+        check()
+        assert tb.update_btn.isEnabled() and "Reiniciar" in tb.update_btn.text()
+        tb.hide_update()
+        _settle(app, 3)
+        assert tb.preset_stack.width() == 190 and w.width() == start
+    finally:
+        close(app, w)

@@ -38,7 +38,7 @@ COMMAND_PANEL = {
     "preset_passo": "timbre", "timbre_camada": "timbre", "timbre_salvar": "timbre",
     "timbre_l2": "timbre", "timbre_remover": "timbre",
     "trilha_preset_passo": TRACK_PANEL, "trilha_preset": TRACK_PANEL, "trilha_volume": TRACK_PANEL,
-    "trilha_on": TRACK_PANEL, "trilha_mute": TRACK_PANEL, "efeito_on": TRACK_PANEL, "efeito_param": TRACK_PANEL, "trilha_salvar": TRACK_PANEL,
+    "trilha_on": TRACK_PANEL, "trilha_mute": TRACK_PANEL, "trilha_fala": TRACK_PANEL, "efeito_on": TRACK_PANEL, "efeito_param": TRACK_PANEL, "trilha_salvar": TRACK_PANEL,
 }
 
 

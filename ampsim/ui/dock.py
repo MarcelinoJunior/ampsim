@@ -1097,10 +1097,11 @@ class BottomDock(QFrame):
         col = QVBoxLayout()
         col.setSpacing(6)
         col.addWidget(_title("Atualizações"))
-        self.auto_update = QCheckBox("Atualizar sozinho ao abrir")
+        self.auto_update = QCheckBox("Atualizar ao ligar o PC e ao abrir")
         self.auto_update.setChecked(True)
         self.auto_update.setFocusPolicy(Qt.NoFocus)
-        self.auto_update.setToolTip("Ao abrir, o AmpSim confere o GitHub e baixa a versão nova em segundo plano")
+        self.auto_update.setToolTip("Ao ligar o computador, o AmpSim confere o GitHub e pergunta se quer atualizar.\n"
+                                    "Ao abrir, confere de novo e baixa a versão nova em segundo plano.")
         col.addWidget(self.auto_update)
         self.version_label = QLabel("")
         self.version_label.setObjectName("small")

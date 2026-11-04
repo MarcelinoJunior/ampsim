@@ -35,6 +35,18 @@ def ask_running_to_show(name=None, timeout_ms=700):
     return True
 
 
+def is_running(name=None):
+    """Só pergunta ao Windows se o canal do AmpSim aberto existe: conectar nele traria a janela para a frente."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.WaitNamedPipeW.argtypes = (ctypes.c_wchar_p, ctypes.c_ulong)
+    if k32.WaitNamedPipeW(rf"\\.\pipe\{name or server_name()}", 1):
+        return True
+    return ctypes.get_last_error() != 2      # 2 = ERROR_FILE_NOT_FOUND; ocupado também é aberto
+
+
 class InstanceServer(QLocalServer):
     """Fica escutando enquanto o AmpSim está aberto; cada AmpSim novo que tenta abrir chama `on_show`."""
 

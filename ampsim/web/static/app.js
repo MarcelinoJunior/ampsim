@@ -941,15 +941,22 @@ function trackPanel(sec, trilha, de) {
     return b;
   }
 
+  function talkStomp() {
+    const b = el("button", { type: "button", class: "stomp mic", "data-k": "fala", title: "Modo fala: tira autotune, harmonia, dobra, delay e reverb para falar entre as músicas" },
+      el("i", { class: "led" }), el("span", { class: "fit" }, "Fala"));
+    tap(b, () => tc("trilha_fala", { on: !(last && last.fala) }));
+    return b;
+  }
+
   function render() {
     const d = last;
     if (!d) return;
     const fxs = d.efeitos || [];
     if (!fxs.some(f => f.k === fxSel)) fxSel = (fxs[0] || {}).k;
     // captura NAM escolhida no PC: um pedal aceso só para ver (Amp ligado junto soma os dois amplificadores)
-    const items = (vocal ? [["mic", "Mic", "Microfone"]] : []).concat(d.nam ? [["nam", "NAM", "Captura NAM: " + d.nam]] : [])
+    const items = (vocal ? [["mic", "Mic", "Microfone"], ["fala", "Fala", "Modo fala"]] : []).concat(d.nam ? [["nam", "NAM", "Captura NAM: " + d.nam]] : [])
       .concat(fxs.map(f => [f.k, f.curto, f.nome]));
-    if (keyed(stomps, items, ([k, curto, n]) => k === "mic" ? micStomp() : k === "nam" ? namStomp(n) : stomp({ k, curto, nome: n }))) {
+    if (keyed(stomps, items, ([k, curto, n]) => k === "mic" ? micStomp() : k === "fala" ? talkStomp() : k === "nam" ? namStomp(n) : stomp({ k, curto, nome: n }))) {
       stomps.style.setProperty("--n", Math.ceil(items.length / 2));
       fitAll(stomps, ".fit", 12, 8);
     }
@@ -957,6 +964,11 @@ function trackPanel(sec, trilha, de) {
       if (s.dataset.k === "mic") {
         s.classList.toggle("on", !!d.on);
         s.setAttribute("aria-pressed", !!d.on);
+        continue;
+      }
+      if (s.dataset.k === "fala") {
+        s.classList.toggle("on", !!d.fala);
+        s.setAttribute("aria-pressed", !!d.fala);
         continue;
       }
       if (s.dataset.k === "nam") continue;
@@ -1005,7 +1017,7 @@ function trackPanel(sec, trilha, de) {
       vol.val.textContent = !d.on ? "DESLIGADA · " + d.txt : vocal && d.mudo ? "MUDO · " + d.txt : d.txt;
       vol.row.classList.toggle("off-trilha", vocal && !d.on);
       status.textContent = !d.on ? (vocal ? "microfone desligado" : "trilha desligada")
-        : d.audio === false ? "áudio parado no PC" : (d.aviso || "");
+        : d.audio === false ? "áudio parado no PC" : (d.aviso || d.nota || "");
       status.title = status.textContent;
       render();
     },

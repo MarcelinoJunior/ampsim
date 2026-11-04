@@ -453,7 +453,7 @@ def test_state_includes_plugin_chain():
 
 
 def test_factory_presets():
-    assert 5 <= len(VOCAL_FACTORY) <= 8
+    assert 5 <= len(VOCAL_FACTORY) <= 12
     assert DEFAULT_VOCAL_PRESET in VOCAL_FACTORY
     keys = default_values()
     for name, preset in VOCAL_FACTORY.items():

@@ -1,13 +1,22 @@
 """Trilha Vocal (microfone): cadeia de efeitos de voz, sem amplificador nem gabinete.
 
-    Entrada (ganho, inverter fase, medidor e clip) -> Filtro de graves -> Noise gate -> Compressor
-    -> EQ de voz -> De-esser -> [mono -> estéreo] -> (plugins, se "antes") -> Dobra -> Delay -> Reverb
-    -> (plugins, se "no fim") -> Volume/Pan/Mute -> soma na mixagem
+    Entrada (ganho, inverter fase, medidor e clip) -> Filtro de graves -> Noise gate -> Autotune
+    -> Compressor -> EQ de voz -> De-esser -> [mono -> estéreo] -> (plugins, se "antes") -> Harmonia
+    -> Dobra -> Delay -> Reverb -> (plugins, se "no fim") -> Volume/Pan/Mute -> soma na mixagem
 
-Tudo roda no callback de áudio em Numba, sem alocação e sem lookahead (latência de algoritmo zero:
-cada amostra sai no mesmo bloco em que entrou). Como em dsp/track.py, a thread de interface calcula os
-valores derivados (ganhos lineares, coeficientes, tempos em amostras) e grava em VP; os kernels só leem
-VP/BQ e mexem no estado (VS, Z e buffers), tudo pré-alocado no VocalChain.
+Tudo roda no callback de áudio em Numba, sem alocação. Só o Autotune atrasa a voz, e pouco: 1 ms mais
+cerca de meio período da nota. Como em dsp/track.py, a thread de interface calcula os valores derivados
+(ganhos lineares, coeficientes, tempos em amostras) e grava em VP; os kernels só leem VP/BQ e mexem no
+estado (VS, Z e buffers), tudo pré-alocado no VocalChain.
+
+Afinação ao vivo, em três partes:
+ - Detector de nota (YIN numa cópia da voz a ~12 kHz): roda sempre que o microfone está ligado, porque o
+   afinador da tela usa o resultado mesmo com o Autotune desligado.
+ - Autotune: lê a voz de uma linha de atraso curta, numa velocidade um pouco diferente da entrada. Quando o
+   atraso sai da faixa, a leitura salta exatamente um período da nota, com uma transição curta: a voz é
+   periódica, então o salto não aparece. Som sem nota (o "S", respiração) passa sem mudar de afinação.
+ - Harmonia: PSOLA, grãos de dois períodos re-espaçados no período da nota nova. Mantém o timbre da voz
+   mesmo em saltos grandes (terça, quinta, oitava), que soariam como "voz de esquilo" na leitura acelerada.
 
 A cadeia de plugins VST3 é a mesma das outras partes do app (audio/vst.py, PluginChain, em
 `VocalChain.fx_chain`, salva em get_state()["fx_chain"] como nas trilhas): ela processa o buffer estéreo
@@ -40,11 +49,39 @@ DELAY_SYNC = ("Tempo livre (ms)", "BPM: 1/4", "BPM: 1/8", "BPM: 1/8 pontuada", "
 DELAY_MODES = ("Mono", "Ping-pong")
 DELAY_BEATS = (0.0, 1.0, 0.5, 0.75, 1.5, 2.0)
 REVERB_TYPES = ("Sala", "Hall", "Placa")
-PLUG_POS = ("Antes da dobra/delay/reverb", "No fim da cadeia")
+PLUG_POS = ("Antes da harmonia/dobra/delay/reverb", "No fim da cadeia")
+NOTE_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+KEY_CHROMATIC, KEY_FOLLOW_PAD, KEY_FIRST = 0, 1, 2
+TUNE_KEYS = ("Sem tom (qualquer nota)", "Seguir o tom do pad") + NOTE_NAMES
+TUNE_SCALES = ("Maior", "Menor")
+SCALE_STEPS = ((0, 2, 4, 5, 7, 9, 11), (0, 2, 3, 5, 7, 8, 10))
+# Harmonia: (nome, voz 1, voz 2), cada voz em (graus da escala, semitons se não houver tom escolhido)
+HARMONY_VOICES = (
+    ("Terça acima", (2, 4), None),
+    ("Terça abaixo", (-2, -3), None),
+    ("Quinta acima", (4, 7), None),
+    ("Quarta abaixo", (-3, -5), None),
+    ("Oitava abaixo", (-7, -12), None),
+    ("Terça e quinta acima", (2, 4), (4, 7)),
+    ("Terça acima e abaixo", (2, 4), (-2, -3)),
+)
+PITCH_MIN_HZ, PITCH_MAX_HZ = 70.0, 1100.0
 DELAY_MAX_MS = 2000.0
 PREDELAY_MAX_MS = 120.0
 
 VOCAL_EFFECTS = (
+    EffectDef("tune", "Autotune", (
+        Param("key", "Tom", 0, len(TUNE_KEYS) - 1, 0, choices=TUNE_KEYS),
+        Param("scale", "Escala", 0, len(TUNE_SCALES) - 1, 0, choices=TUNE_SCALES),
+        Param("speed", "Velocidade", 0, 100, 45, "%"),
+        Param("amount", "Quantidade", 0, 100, 100, "%"),
+        Param("tolerance", "Tolerância", 0, 50, 5, "¢"),
+    )),
+    EffectDef("harmony", "Harmonia", (
+        Param("voices", "Vozes", 0, len(HARMONY_VOICES) - 1, 0, choices=tuple(h[0] for h in HARMONY_VOICES)),
+        Param("mix", "Quantidade", 0, 100, 45, "%"),
+        Param("width", "Largura", 0, 100, 70, "%"),
+    )),
     EffectDef("hpf", "Filtro de graves", (
         Param("freq", "Corte", 60, 200, 100, "Hz", log=True),
         Param("slope", "Inclinação", 0, 1, 1, choices=HPF_SLOPES),
@@ -96,7 +133,7 @@ VOCAL_TRACK_PARAMS = (
     Param("pan", "Pan", -100, 100, 0, ""),
 )
 PLUG_POS_PARAM = Param("plug_pos", "Plugins", 0, 1, 0, choices=PLUG_POS)
-TRACK_SWITCHES = ("on", "mute", "phase")      # booleanos de values["track"]
+TRACK_SWITCHES = ("on", "mute", "phase", "talk")      # booleanos de values["track"]
 
 # ======================================================================= layout dos arrays
 # VP: valores derivados (escritos pela interface, lidos pelo áudio)
@@ -109,8 +146,12 @@ TRACK_SWITCHES = ("on", "mute", "phase")      # booleanos de values["track"]
  P_DB_ON, P_DB_MIX, P_DB_WIDTH, P_DB_BASE1, P_DB_BASE2, P_DB_DEPTH, P_DB_RATE1, P_DB_RATE2,
  P_DL_ON, P_DL_TIME, P_DL_FB, P_DL_MIX, P_DL_DAMP, P_DL_PING,
  P_RV_ON, P_RV_PRE, P_RV_DRY,
- P_PLUG_POS, _P_FREE, P_DS_CW, P_DS_AL, P_C_FAST) = range(52)
-VP_SIZE = 64
+ P_PLUG_POS, _P_FREE, P_DS_CW, P_DS_AL, P_C_FAST,
+ P_FS, P_D_DEC, P_D_HOP, P_D_W, P_D_TMIN, P_D_TMAX, P_D_ENERGY, P_D_CHUNK,
+ P_AT_ON, P_AT_TOL, P_AT_AMT, P_AT_COEF, P_AT_UNV, P_AT_RK, P_AT_FSTEP, P_AT_DMIN, P_AT_XFMIN, P_AT_XFMAX,
+ P_CHROM, P_H_ON, P_H_MIX, P_H_WIDTH, P_H_N, P_H_D1, P_H_S1, P_H_D2, P_H_S2, P_H_GK,
+ P_TALK, P_TALK_K) = range(82)
+VP_SIZE = 96
 
 # VS: estado escalar
 (S_GIN, S_GL, S_GR, S_PEAK_IN, S_PEAK_OUT, S_CLIP,
@@ -119,8 +160,13 @@ VP_SIZE = 64
  S_DS_EH, S_DS_EF, S_DS_G, S_DS_GMIN,
  S_DB_PH1, S_DB_PH2, S_DB_POS,
  S_DL_POS, S_DL_LPL, S_DL_LPR,
- S_PD_POS, S_BAD) = range(24)
-VS_SIZE = 32
+ S_PD_POS, S_BAD,
+ S_D_CNT, S_D_POS, S_D_HC,
+ S_AT_F0, S_AT_MIDI, S_AT_T, S_AT_NOTE, S_AT_CORR, S_AT_RTGT, S_AT_VOICED, S_AT_UNV, S_AT_JUMP,
+ S_AT_W, S_AT_D, S_AT_D2, S_AT_XF, S_AT_XFN, S_AT_R, S_AT_FADE, S_AT_WARM,
+ S_H_G, S_H_W, S_H_O, S_H_AGE, S_H_N1, S_H_N2,
+ S_TALK, S_AT_HOPS) = range(52)
+VS_SIZE = 64
 
 # biquads (BQ/Z)
 BQ_HPF1, BQ_HPF2 = 0, 1
@@ -129,7 +175,8 @@ BQ_DS = 7
 BQ_DL_HPL, BQ_DL_HPR = 8, 9
 BQ_RV_HP, BQ_RV_LP = 10, 11
 BQ_DS_SHELF = 12                # só o estado (Z): os coeficientes do shelf dinâmico são calculados no kernel
-NBQ = 13
+BQ_D1, BQ_D2 = 13, 14            # passa-baixas do detector de nota, antes de reduzir a taxa
+NBQ = 15
 
 EQ_FREQS = dict(low=150.0, body=400.0, presence=3200.0, air=10000.0)
 
@@ -147,7 +194,7 @@ def default_values():
         vals[e.key]["on"] = False
     tr = {p.key: p.default for p in VOCAL_TRACK_PARAMS}
     # desligada por padrão: abrir o app (ou uma sessão antiga) não liga o microfone sem querer
-    tr.update(on=False, mute=False, phase=False, plug_pos=PLUG_POS_PARAM.default)
+    tr.update(on=False, mute=False, phase=False, talk=False, plug_pos=PLUG_POS_PARAM.default)
     vals["track"] = tr
     return vals
 
@@ -400,14 +447,299 @@ def v_deess(x, n, VP, VS, BQ, Z):
     VS[S_DS_GMIN] = gmin
 
 
+# ----------------------------------------------------------------------- detector de nota
 @njit(**JIT)
-def v_pre(src, ch, n, VP, VS, BQ, Z, X, KB):
-    """Parte mono: entrada -> filtro de graves -> gate -> compressor -> EQ -> de-esser -> KB (L = R)."""
+def _yin(DEC, pos, VP, YS, YD, YR):
+    """Período (em amostras do detector) dos sinais mais recentes de DEC, ou 0 se não houver nota.
+    YIN: diferença da janela contra ela mesma atrasada, normalizada pela média acumulada."""
+    W = int(VP[P_D_W])
+    tmin = int(VP[P_D_TMIN])
+    tmax = int(VP[P_D_TMAX])
+    N = W + tmax + 2
+    mask = DEC.shape[0] - 1
+    for k in range(N):
+        YS[k] = DEC[(pos - N + k) & mask]
+    base = N - W
+    energy = 0.0
+    for j in range(W):
+        v = YS[base + j]
+        energy += v * v
+    if energy < VP[P_D_ENERGY]:
+        return 0.0
+    YD[0] = 1.0
+    YR[0] = 0.0
+    total = 0.0
+    for tau in range(1, tmax + 2):
+        d = 0.0
+        for j in range(W):
+            e = YS[base + j] - YS[base + j - tau]
+            d += e * e
+        total += d
+        YR[tau] = d
+        YD[tau] = d * tau / total if total > 1e-20 else 1.0
+    best = -1
+    t = tmin
+    while t <= tmax:
+        if YD[t] < 0.15:
+            while t < tmax and YD[t + 1] < YD[t]:
+                t += 1
+            best = t
+            break
+        t += 1
+    if best < 0:                                # nada abaixo do limiar: o mínimo global, se for razoável
+        lowest = 0.3
+        for t in range(tmin, tmax + 1):
+            if YD[t] < lowest:
+                lowest = YD[t]
+                best = t
+        if best < 0:
+            return 0.0
+    a, b, c = YR[best - 1], YR[best], YR[best + 1]      # o vale da diferença sem normalizar é o mais exato
+    den = a - 2.0 * b + c
+    shift = 0.5 * (a - c) / den if den > 1e-12 else 0.0
+    if shift > 1.0:
+        shift = 1.0
+    elif shift < -1.0:
+        shift = -1.0
+    return best + shift
+
+
+@njit(**JIT)
+def _nearest_note(midi, NOTES):
+    """Nota permitida mais próxima de `midi` (fracionário)."""
+    base = int(math.floor(midi + 0.5))
+    bestn = base
+    bestd = 1e9
+    for k in range(base - 7, base + 8):
+        if NOTES[k % 12] > 0.5:
+            dist = abs(midi - k)
+            if dist < bestd:
+                bestd = dist
+                bestn = k
+    return bestn
+
+
+@njit(**JIT)
+def _pitch_update(per, VP, VS, NOTES):
+    """Uma estimativa nova do detector: nota cantada, nota alvo e correção que o Autotune vai aplicar."""
+    corr = VS[S_AT_CORR]
+    if per > 0.0:
+        midi = 69.0 + 12.0 * math.log2(VP[P_FS] / per / 440.0)
+        # um salto grande isolado costuma ser erro de oitava: só vale se repetir na estimativa seguinte
+        if VS[S_AT_F0] > 0.0 and abs(midi - VS[S_AT_MIDI]) > 5.0 and VS[S_AT_JUMP] < 1.0:
+            VS[S_AT_JUMP] += 1.0
+            return
+        VS[S_AT_JUMP] = 0.0
+        VS[S_AT_UNV] = 0.0
+        VS[S_AT_VOICED] = 1.0
+        VS[S_AT_F0] = VP[P_FS] / per
+        VS[S_AT_MIDI] = midi
+        VS[S_AT_T] = per
+        near = _nearest_note(midi, NOTES)
+        cur = int(VS[S_AT_NOTE])
+        if cur <= 0:
+            VS[S_AT_HOPS] = 0.0
+        VS[S_AT_HOPS] += 1.0
+        # no ataque (~40 ms) a leitura ainda vem misturada com o silêncio de antes: o alvo acompanha. Depois,
+        # histerese: troca só 15 cents depois do meio do caminho, e um vibrato largo não muda a nota
+        if VS[S_AT_HOPS] <= 10.0 or NOTES[cur % 12] < 0.5 or abs(midi - near) + 0.3 < abs(midi - cur):
+            cur = near
+        VS[S_AT_NOTE] = cur
+        err = cur - midi
+        if abs(err) * 100.0 <= VP[P_AT_TOL]:
+            err = 0.0
+        err *= VP[P_AT_AMT]
+        corr += (err - corr) * VP[P_AT_COEF]
+    else:
+        VS[S_AT_VOICED] = 0.0
+        VS[S_AT_UNV] += 1.0
+        corr *= VP[P_AT_UNV]                    # sem nota, a correção some aos poucos
+        if abs(corr) < 1e-4:
+            corr = 0.0
+        if VS[S_AT_UNV] > 30.0:                 # ~120 ms: o afinador apaga
+            VS[S_AT_F0] = 0.0
+        if VS[S_AT_UNV] > 100.0:                # ~400 ms: a frase acabou, a próxima nota escolhe o alvo de novo
+            VS[S_AT_NOTE] = 0.0
+    VS[S_AT_CORR] = corr
+    VS[S_AT_RTGT] = math.pow(2.0, corr / 12.0)
+
+
+@njit(**JIT)
+def v_detect(x, a, b, VP, VS, BQ, Z, DEC, YS, YD, YR, NOTES):
+    dec = int(VP[P_D_DEC])
+    hop = int(VP[P_D_HOP])
+    cnt = int(VS[S_D_CNT])
+    pos = int(VS[S_D_POS])
+    hc = int(VS[S_D_HC])
+    mask = DEC.shape[0] - 1
+    for i in range(a, b):
+        y = _bq(_bq(x[i], BQ, Z, BQ_D1), BQ, Z, BQ_D2)
+        cnt += 1
+        if cnt >= dec:
+            cnt = 0
+            DEC[pos] = y
+            pos = (pos + 1) & mask
+            hc += 1
+            if hc >= hop:
+                hc = 0
+                _pitch_update(_yin(DEC, pos, VP, YS, YD, YR) * dec, VP, VS, NOTES)
+    VS[S_D_CNT] = cnt
+    VS[S_D_POS] = pos
+    VS[S_D_HC] = hc
+
+
+# ----------------------------------------------------------------------- autotune
+@njit(**JIT)
+def _hermite(buf, mask, pos):
+    il = int(math.floor(pos))
+    fr = pos - il
+    xm = buf[(il - 1) & mask]
+    x0 = buf[il & mask]
+    x1 = buf[(il + 1) & mask]
+    x2 = buf[(il + 2) & mask]
+    c1 = 0.5 * (x1 - xm)
+    c2 = xm - 2.5 * x0 + 2.0 * x1 - 0.5 * x2
+    c3 = 0.5 * (x2 - xm) + 1.5 * (x0 - x1)
+    return ((c3 * fr + c2) * fr + c1) * fr + x0
+
+
+@njit(**JIT)
+def _best_jump(TB, mask, w, d, T, sign, dmin):
+    """Atraso novo a um período de `d` (para mais ou para menos) em que a voz mais se parece com a atual:
+    o período do detector é uma estimativa, e aqui a emenda cai no ponto certo da onda."""
+    L = int(T)
+    if L > 96:
+        L = 96
+    lo = int(T * 0.9)
+    hi = int(T * 1.1) + 1
+    if lo < 1:
+        lo = 1
+    d0 = int(d + 0.5)
+    best = -1.0
+    bestv = 1e30
+    for J in range(lo, hi + 1):
+        nd = d0 + sign * J
+        if nd < dmin:
+            continue
+        v = 0.0
+        for k in range(L):
+            v += abs(TB[(w - d0 - k) & mask] - TB[(w - nd - k) & mask])
+        if v < bestv:
+            bestv = v
+            best = float(J)
+    return d + sign * best if best > 0.0 else -1.0
+
+
+@njit(**JIT)
+def v_tune(x, a, b, VP, VS, TB):
+    """Correção da afinação. Sem pedal (ou no modo fala), depois da rampa, x fica intacto."""
+    on = VP[P_AT_ON] > 0.5
+    fade = VS[S_AT_FADE]
+    if not on and fade <= 0.0:
+        VS[S_AT_R] = 1.0
+        return
+    mask = TB.shape[0] - 1
+    w = int(VS[S_AT_W])
+    d = VS[S_AT_D]
+    d2 = VS[S_AT_D2]
+    xf = VS[S_AT_XF]
+    xfn = VS[S_AT_XFN]
+    r = VS[S_AT_R]
+    warm = VS[S_AT_WARM]
+    rt = VS[S_AT_RTGT] if on else 1.0
+    rk = VP[P_AT_RK]
+    fstep = VP[P_AT_FSTEP]
+    T = VS[S_AT_T]
+    dmin = VP[P_AT_DMIN]
+    dmax = float(TB.shape[0] - 8)
+    voiced = VS[S_AT_VOICED] > 0.5
+    for i in range(a, b):
+        v = x[i]
+        TB[w] = v
+        if fade <= 0.0 and warm <= 0.0:
+            if not on:                          # a rampa de saída acabou neste pedaço: daqui em diante é a entrada
+                r = 1.0
+                w = (w + 1) & mask
+                continue
+            d = dmin + 0.5 * T                  # ligou agora: enche a linha de atraso antes de entrar
+            d2 = d
+            xf = 0.0
+            r = 1.0
+            warm = d + 4.0
+        if warm > 0.0:
+            warm -= 1.0
+            w = (w + 1) & mask
+            if warm <= 0.0:
+                fade = fstep
+            continue
+        r += (rt - r) * rk
+        d += 1.0 - r
+        wet = _hermite(TB, mask, w - d)
+        if xf > 0.0:
+            d2 += 1.0 - r
+            t = xf / xfn                        # 1 -> 0: quanto ainda vem da leitura antiga
+            t = t * t * (3.0 - 2.0 * t)
+            wet = wet * (1.0 - t) + _hermite(TB, mask, w - d2) * t
+            xf -= 1.0
+        elif voiced or d < dmin:
+            nd = -1.0
+            if d < dmin:
+                nd = _best_jump(TB, mask, w, d, T, 1, dmin)
+            elif d > dmin + 1.15 * T + 2.0:
+                nd = _best_jump(TB, mask, w, d, T, -1, dmin)
+            if nd >= dmin and nd < dmax:
+                d2 = d
+                d = nd
+                xfn = 0.5 * T
+                if xfn < VP[P_AT_XFMIN]:
+                    xfn = VP[P_AT_XFMIN]
+                elif xfn > VP[P_AT_XFMAX]:
+                    xfn = VP[P_AT_XFMAX]
+                xf = xfn
+        if on:
+            if fade < 1.0:
+                fade += fstep
+                if fade > 1.0:
+                    fade = 1.0
+        else:
+            fade -= fstep
+            if fade < 0.0:
+                fade = 0.0
+        x[i] = v + (wet - v) * fade
+        w = (w + 1) & mask
+    VS[S_AT_W] = w
+    VS[S_AT_D] = d
+    VS[S_AT_D2] = d2
+    VS[S_AT_XF] = xf
+    VS[S_AT_XFN] = xfn
+    VS[S_AT_R] = r
+    VS[S_AT_FADE] = fade
+    VS[S_AT_WARM] = warm
+
+
+@njit(**JIT)
+def v_pitch(x, n, VP, VS, BQ, Z, NOTES, DEC, YS, YD, YR, TB):
+    """Detector e Autotune em pedaços curtos: a correção acompanha o detector mesmo em blocos grandes."""
+    step = int(VP[P_D_CHUNK])
+    a = 0
+    while a < n:
+        b = a + step
+        if b > n:
+            b = n
+        v_detect(x, a, b, VP, VS, BQ, Z, DEC, YS, YD, YR, NOTES)
+        v_tune(x, a, b, VP, VS, TB)
+        a = b
+
+
+@njit(**JIT)
+def v_pre(src, ch, n, VP, VS, BQ, Z, X, KB, NOTES, DEC, YS, YD, YR, TB):
+    """Parte mono: entrada -> filtro de graves -> gate -> autotune -> compressor -> EQ -> de-esser -> KB (L = R)."""
     v_input(src, ch, n, X, VP, VS)
     if VP[P_HPF_ON] > 0.5:
         v_hpf(X, n, VP, BQ, Z)
     if VP[P_G_ON] > 0.5:
         v_gate(X, n, VP, VS)
+    v_pitch(X, n, VP, VS, BQ, Z, NOTES, DEC, YS, YD, YR, TB)
     if VP[P_C_ON] > 0.5:
         v_comp(X, n, VP, VS)
     if VP[P_EQ_ON] > 0.5:
@@ -426,8 +758,112 @@ def _frac_read(buf, mask, pos_f):
     return buf[il & mask] * (1.0 - fr) + buf[(il + 1) & mask] * fr
 
 
+# ----------------------------------------------------------------------- harmonia
 @njit(**JIT)
-def v_double(KB, n, VP, VS, DBB):
+def _harmony_ratio(note, steps, semis, VP, NOTES):
+    """Razão de frequência da voz: `steps` graus da escala a partir de `note` (`semis` semitons sem tom)."""
+    if VP[P_CHROM] > 0.5:
+        return math.pow(2.0, semis / 12.0)
+    k = note
+    s = 1 if steps > 0 else -1
+    left = abs(steps)
+    while left > 0:
+        k += s
+        if NOTES[k % 12] > 0.5:
+            left -= 1
+    return math.pow(2.0, (k - note) / 12.0)
+
+
+@njit(**JIT)
+def _grain(OB, v, omask, o, HB, hmask, start, L, HN, gain):
+    """Soma um grão de L amostras (janela de Hann), lido de HB a partir de `start`, na saída da voz `v`."""
+    scale = (HN.shape[0] - 1.0) / L
+    il = int(math.floor(start))
+    fr = start - il
+    for j in range(L):
+        s = HB[(il + j) & hmask] * (1.0 - fr) + HB[(il + j + 1) & hmask] * fr
+        OB[v, (o + j) & omask] += s * HN[int(j * scale)] * gain
+
+
+@njit(**JIT)
+def v_harmony(KB, n, VP, VS, NOTES, HB, OB, HN):
+    """Vozes de harmonia (PSOLA). Som sem nota não vira harmonia: as vozes somem no "S" e na respiração."""
+    on = VP[P_H_ON] > 0.5
+    g = VS[S_H_G]
+    if not on and g <= 0.0:
+        return
+    note = int(VS[S_AT_NOTE])
+    voiced = on and VP[P_TALK] > 0.5 and VS[S_AT_VOICED] > 0.5 and note > 0
+    tgt = 1.0 if voiced else 0.0
+    gk = VP[P_H_GK]
+    r1 = 1.0
+    r2 = 1.0
+    two = VP[P_H_N] > 1.5
+    if voiced:
+        r1 = _harmony_ratio(note, int(VP[P_H_D1]), VP[P_H_S1], VP, NOTES)
+        if two:
+            r2 = _harmony_ratio(note, int(VP[P_H_D2]), VP[P_H_S2], VP, NOTES)
+    T = VS[S_AT_T] / VS[S_AT_R]                 # período da voz que entra aqui (já afinada)
+    if T < 8.0:
+        T = 8.0
+    L = int(2.0 * T)
+    hmask = HB.shape[0] - 1
+    omask = OB.shape[1] - 1
+    w = int(VS[S_H_W])
+    o = int(VS[S_H_O])
+    age = VS[S_H_AGE]
+    n1 = VS[S_H_N1]
+    n2 = VS[S_H_N2]
+    mix = VP[P_H_MIX]
+    width = VP[P_H_WIDTH] if two else 0.0
+    near = 0.5 * (1.0 + width) * mix
+    far = 0.5 * (1.0 - width) * mix
+    for i in range(n):
+        HB[w] = (KB[i, 0] + KB[i, 1]) * 0.5
+        age += 1.0
+        while age >= 2.0 * T + 3.0:             # a marca de análise anda de período em período
+            age -= T
+        while age < T + 3.0:                    # o grão inteiro precisa já ter entrado no buffer
+            age += T
+        if voiced:
+            n1 -= 1.0
+            if n1 <= 0.0:
+                if n1 < -1.0:
+                    n1 = 0.0
+                _grain(OB, 0, omask, o, HB, hmask, w - age - T - n1, L, HN, 1.0 / r1)
+                n1 += T / r1
+            if two:
+                n2 -= 1.0
+                if n2 <= 0.0:
+                    if n2 < -1.0:
+                        n2 = 0.0
+                    _grain(OB, 1, omask, o, HB, hmask, w - age - T - n2, L, HN, 1.0 / r2)
+                    n2 += T / r2
+        g += (tgt - g) * gk
+        if tgt == 0.0 and g < 1e-4:
+            g = 0.0
+        a = OB[0, o]
+        b = OB[1, o]
+        OB[0, o] = 0.0
+        OB[1, o] = 0.0
+        if two:
+            KB[i, 0] += (a * near + b * far) * g
+            KB[i, 1] += (a * far + b * near) * g
+        else:
+            KB[i, 0] += a * mix * g
+            KB[i, 1] += a * mix * g
+        w = (w + 1) & hmask
+        o = (o + 1) & omask
+    VS[S_H_G] = g
+    VS[S_H_W] = w
+    VS[S_H_O] = o
+    VS[S_H_AGE] = age
+    VS[S_H_N1] = n1
+    VS[S_H_N2] = n2
+
+
+@njit(**JIT)
+def v_double(KB, n, VP, VS, DBB, TG):
     """Duas cópias da voz com atraso curto (12 e 19 ms) que oscila devagar (pequena variação de afinação
     e tempo, como uma segunda tomada), abertas para os lados conforme a Largura."""
     mix = VP[P_DB_MIX]
@@ -450,8 +886,8 @@ def v_double(KB, n, VP, VS, DBB):
         d2 = b2 + dep * (0.5 + 0.5 * math.sin(TWO_PI * ph2))
         a = _frac_read(DBB, mask, pos - d1)
         b = _frac_read(DBB, mask, pos - d2)
-        KB[i, 0] += a * near + b * far
-        KB[i, 1] += a * far + b * near
+        KB[i, 0] += (a * near + b * far) * TG[i]
+        KB[i, 1] += (a * far + b * near) * TG[i]
         pos = (pos + 1) & mask
         ph1 += r1
         if ph1 >= 1.0:
@@ -465,8 +901,9 @@ def v_double(KB, n, VP, VS, DBB):
 
 
 @njit(**JIT)
-def v_delay(KB, n, VP, VS, BQ, Z, DLB):
-    """Delay com as repetições mais escuras e sem graves (ficam atrás da voz). Ping-pong opcional."""
+def v_delay(KB, n, VP, VS, BQ, Z, DLB, TG):
+    """Delay com as repetições mais escuras e sem graves (ficam atrás da voz). Ping-pong opcional. No modo
+    fala a voz para de entrar (TG), e as repetições que já estavam no ar terminam sozinhas."""
     size = DLB.shape[1]
     mask = size - 1
     t = int(VP[P_DL_TIME])
@@ -487,7 +924,7 @@ def v_delay(KB, n, VP, VS, BQ, Z, DLB):
         lpr += (DLB[1, rd] - lpr) * damp
         el = _bq(lpl, BQ, Z, BQ_DL_HPL)
         er = _bq(lpr, BQ, Z, BQ_DL_HPR)
-        m = (KB[i, 0] + KB[i, 1]) * 0.5
+        m = (KB[i, 0] + KB[i, 1]) * 0.5 * TG[i]
         if ping:
             DLB[0, pos] = m + er * fb
             DLB[1, pos] = el * fb
@@ -503,7 +940,7 @@ def v_delay(KB, n, VP, VS, BQ, Z, DLB):
 
 
 @njit(**JIT)
-def v_reverb(KB, n, VP, VS, BQ, Z, PDB, RW, RVD, RVB, RVOFF, RVLEN, RVPOS, RVFS):
+def v_reverb(KB, n, VP, VS, BQ, Z, PDB, RW, RVD, RVB, RVOFF, RVLEN, RVPOS, RVFS, TG):
     """Envio (pré-delay + corte de graves/agudos) -> Freeverb do app (só o molhado) -> soma na voz."""
     mask = PDB.shape[0] - 1
     pre = int(VP[P_RV_PRE])
@@ -513,7 +950,7 @@ def v_reverb(KB, n, VP, VS, BQ, Z, PDB, RW, RVD, RVB, RVOFF, RVLEN, RVPOS, RVFS)
     L = RW[0]
     R = RW[1]
     for i in range(n):
-        PDB[pos] = (KB[i, 0] + KB[i, 1]) * 0.5
+        PDB[pos] = (KB[i, 0] + KB[i, 1]) * 0.5 * TG[i]
         s = PDB[(pos - pre) & mask]
         s = _bq(s, BQ, Z, BQ_RV_HP)
         s = _bq(s, BQ, Z, BQ_RV_LP)
@@ -524,19 +961,28 @@ def v_reverb(KB, n, VP, VS, BQ, Z, PDB, RW, RVD, RVB, RVOFF, RVLEN, RVPOS, RVFS)
     fx_reverb(L, R, n, RVD, RVB, RVOFF, RVLEN, RVPOS, RVFS)
     dry = VP[P_RV_DRY]
     for i in range(n):
-        KB[i, 0] = KB[i, 0] * dry + L[i]
-        KB[i, 1] = KB[i, 1] * dry + R[i]
+        dr = 1.0 + (dry - 1.0) * TG[i]          # no modo fala a voz seca volta ao nível cheio
+        KB[i, 0] = KB[i, 0] * dr + L[i]
+        KB[i, 1] = KB[i, 1] * dr + R[i]
 
 
 @njit(**JIT)
-def v_ambient(n, VP, VS, BQ, Z, KB, DBB, DLB, PDB, RW, RVD, RVB, RVOFF, RVLEN, RVPOS, RVFS):
-    """Parte estéreo: dobra -> delay -> reverb."""
+def v_ambient(n, VP, VS, BQ, Z, KB, DBB, DLB, PDB, RW, RVD, RVB, RVOFF, RVLEN, RVPOS, RVFS, NOTES, HB, OB, HN, TG):
+    """Parte estéreo: harmonia -> dobra -> delay -> reverb. TG é a rampa do modo fala (1 = normal)."""
+    g = VS[S_TALK]
+    tgt = VP[P_TALK]
+    k = VP[P_TALK_K]
+    for i in range(n):
+        g += (tgt - g) * k
+        TG[i] = g
+    VS[S_TALK] = tgt if abs(tgt - g) < 1e-6 else g
+    v_harmony(KB, n, VP, VS, NOTES, HB, OB, HN)
     if VP[P_DB_ON] > 0.5:
-        v_double(KB, n, VP, VS, DBB)
+        v_double(KB, n, VP, VS, DBB, TG)
     if VP[P_DL_ON] > 0.5:
-        v_delay(KB, n, VP, VS, BQ, Z, DLB)
+        v_delay(KB, n, VP, VS, BQ, Z, DLB, TG)
     if VP[P_RV_ON] > 0.5:
-        v_reverb(KB, n, VP, VS, BQ, Z, PDB, RW, RVD, RVB, RVOFF, RVLEN, RVPOS, RVFS)
+        v_reverb(KB, n, VP, VS, BQ, Z, PDB, RW, RVD, RVB, RVOFF, RVLEN, RVPOS, RVFS, TG)
 
 
 @njit(**JIT)
@@ -580,10 +1026,10 @@ def v_out(n, mix, VP, VS, Z, KB):
 
 @njit(**JIT)
 def process_vocal(src, ch, n, mix, VP, VS, BQ, Z, X, KB, DBB, DLB, PDB, RW, RVD, RVB, RVOFF, RVLEN, RVPOS,
-                  RVFS):
+                  RVFS, NOTES, DEC, YS, YD, YR, TB, HB, OB, HN, TG):
     """Cadeia inteira numa chamada (sem plugins na trilha)."""
-    v_pre(src, ch, n, VP, VS, BQ, Z, X, KB)
-    v_ambient(n, VP, VS, BQ, Z, KB, DBB, DLB, PDB, RW, RVD, RVB, RVOFF, RVLEN, RVPOS, RVFS)
+    v_pre(src, ch, n, VP, VS, BQ, Z, X, KB, NOTES, DEC, YS, YD, YR, TB)
+    v_ambient(n, VP, VS, BQ, Z, KB, DBB, DLB, PDB, RW, RVD, RVB, RVOFF, RVLEN, RVPOS, RVFS, NOTES, HB, OB, HN, TG)
     v_out(n, mix, VP, VS, Z, KB)
 
 
@@ -600,6 +1046,7 @@ class VocalChain:
         self.max_block = int(max_block)
         self.values = default_values()
         self.bpm = 120.0
+        self.pad_root = None                    # tom do pad contínuo (0-11), para "Seguir o tom do pad"
         from ..audio.vst import PluginChain
         self.fx_chain = PluginChain(self.fs, self.max_block, "Vocal")     # cadeia FX (plugins VST3)
 
@@ -628,12 +1075,31 @@ class VocalChain:
         self.RVPOS = np.zeros(Ly.RV_UNITS, dtype=np.int64)
         self.RVFS = np.zeros(2 * Ly.RV_COMBS)
         self.RVD = np.zeros(Ly.D_SIZE)          # parâmetros do fx_reverb (índices RV_* do layout)
-        self.pre_arrays = (self.VP, self.VS, self.BQ, self.Z, self.X, self.KB)
+        # afinação: detector a ~12 kHz, linha de atraso do Autotune, entrada e saída da Harmonia
+        dec = max(1, int(round(fs / 12000.0)))
+        fd = fs / dec
+        self._det = (dec, max(8, int(0.004 * fd)), int(0.020 * fd), int(fd / PITCH_MAX_HZ), int(fd / PITCH_MIN_HZ))
+        n_det = self._det[2] + self._det[4] + 2
+        self.NOTES = np.ones(12)
+        self.DEC = np.zeros(_next_pow2(n_det + self._det[1] + 2))
+        self.YS = np.zeros(n_det + 2)
+        self.YD = np.zeros(self._det[4] + 3)
+        self.YR = np.zeros(self._det[4] + 3)
+        period = fs / PITCH_MIN_HZ
+        self.TB = np.zeros(_next_pow2(int(2.5 * period) + 16))
+        self.HB = np.zeros(_next_pow2(int(3.5 * period) + 16))
+        self.OB = np.zeros((2, _next_pow2(int(2.2 * period) + 16)))
+        self.HN = 0.5 - 0.5 * np.cos(2.0 * np.pi * np.arange(2048) / 2047.0)
+        self.TG = np.ones(self.max_block)
+        self.pre_arrays = (self.VP, self.VS, self.BQ, self.Z, self.X, self.KB, self.NOTES, self.DEC, self.YS, self.YD,
+                           self.YR, self.TB)
         self.amb_arrays = (self.VP, self.VS, self.BQ, self.Z, self.KB, self.DBB, self.DLB, self.PDB, self.RW,
-                           self.RVD, self.RVB, self.RVOFF, self.RVLEN, self.RVPOS, self.RVFS)
+                           self.RVD, self.RVB, self.RVOFF, self.RVLEN, self.RVPOS, self.RVFS, self.NOTES, self.HB,
+                           self.OB, self.HN, self.TG)
         self.out_arrays = (self.VP, self.VS, self.Z, self.KB)
         self.arrays = (self.VP, self.VS, self.BQ, self.Z, self.X, self.KB, self.DBB, self.DLB, self.PDB,
-                       self.RW, self.RVD, self.RVB, self.RVOFF, self.RVLEN, self.RVPOS, self.RVFS)
+                       self.RW, self.RVD, self.RVB, self.RVOFF, self.RVLEN, self.RVPOS, self.RVFS, self.NOTES,
+                       self.DEC, self.YS, self.YD, self.YR, self.TB, self.HB, self.OB, self.HN, self.TG)
         self.reset_dsp_state()
         self.update_all()
         self._snap_gains()
@@ -673,6 +1139,14 @@ class VocalChain:
             self.reset_dsp_state()            # parada de verdade: religa sem a cauda antiga
         tr[key] = value
         self._update("track")
+        if key == "talk":
+            self._update("tune")
+
+    def set_pad_root(self, root):
+        """Tom do pad contínuo (0-11), ou None se ele não está tocando ou está mudando com os acordes."""
+        if root != self.pad_root:
+            self.pad_root = root
+            self._update("tune")
 
     def set_bpm(self, bpm):
         self.bpm = float(bpm)
@@ -699,10 +1173,15 @@ class VocalChain:
         self.update_all()
 
     def apply_preset(self, preset):
-        """Preset de voz (efeitos e plugins): mantém liga/desliga, volume e ganho de entrada."""
+        """Preset de voz (efeitos e plugins): mantém liga/desliga, volume e ganho de entrada, e também o tom do
+        Autotune: o tom é da música, não do timbre, e trocar de preset não pode desafinar a voz no meio dela."""
         preset = preset if isinstance(preset, dict) else {}
         vals = dict(preset.get("values", {})) if isinstance(preset.get("values"), dict) else {}
         vals["track"] = copy.deepcopy(self.values["track"])
+        tune = dict(vals["tune"]) if isinstance(vals.get("tune"), dict) else {}
+        tune["key"] = self.values["tune"]["key"]
+        tune["scale"] = self.values["tune"]["scale"]
+        vals["tune"] = tune
         self.load_state({"values": vals, "fx_chain": preset.get("fx_chain", [])})
 
     def meters(self):
@@ -726,9 +1205,37 @@ class VocalChain:
         VS[S_CLIP] = 0.0
         return gr, ds, bool(gate_open), bool(clip)
 
+    def tuner(self):
+        """Afinador: None sem nota, ou dict com a nota cantada, os cents (-50 a 50) e a nota alvo."""
+        VS = self.VS
+        if VS[S_AT_F0] <= 0.0:
+            return None
+        midi = float(VS[S_AT_MIDI])
+        near = int(math.floor(midi + 0.5))
+        target = int(VS[S_AT_NOTE])
+        return {"hz": float(VS[S_AT_F0]), "note": note_name(near), "cents": (midi - near) * 100.0,
+                "target": note_name(target) if target > 0 else ""}
+
+    def tune_active(self):
+        return bool(self.VP[P_AT_ON] > 0.5)
+
+    def tune_latency_ms(self):
+        """Atraso da voz causado pelo Autotune agora (0 com ele desligado)."""
+        if self.VP[P_AT_ON] < 0.5 and self.VS[S_AT_FADE] <= 0.0:
+            return 0.0
+        return 1000.0 * float(self.VS[S_AT_D]) / self.fs
+
+    def tune_key_text(self):
+        """Nome do tom em uso, como o Autotune entende agora."""
+        root = self._tune_root()
+        if root is None:
+            return "qualquer nota"
+        return f"{NOTE_NAMES[root]} {TUNE_SCALES[int(round(self.values['tune']['scale']))].lower()}"
+
     def reset_dsp_state(self):
         """Zera filtros, envelopes e linhas de atraso (stream parado ou trilha parada)."""
-        for a in (self.Z, self.X, self.KB, self.RW, self.DBB, self.DLB, self.PDB, self.RVB, self.RVFS):
+        for a in (self.Z, self.X, self.KB, self.RW, self.DBB, self.DLB, self.PDB, self.RVB, self.RVFS,
+                  self.DEC, self.TB, self.HB, self.OB):
             a[:] = 0.0
         self.RVPOS[:] = 0
         VS = self.VS
@@ -740,6 +1247,13 @@ class VocalChain:
         VS[S_DS_G] = 1.0
         VS[S_DS_GMIN] = 1.0
         VS[S_DB_PH2] = 0.37
+        VS[S_AT_T] = 0.005 * self.fs
+        VS[S_AT_D] = 0.003 * self.fs
+        VS[S_AT_D2] = VS[S_AT_D]
+        VS[S_AT_R] = 1.0
+        VS[S_AT_RTGT] = 1.0
+        VS[S_AT_XFN] = 1.0
+        VS[S_TALK] = 0.0 if self.values["track"].get("talk") else 1.0
 
     def _reset_effect(self, effect):
         VS, Z = self.VS, self.Z
@@ -759,6 +1273,10 @@ class VocalChain:
             Z[BQ_DS_SHELF] = 0.0
             VS[S_DS_EH] = VS[S_DS_EF] = 0.0
             VS[S_DS_G] = 1.0
+        elif effect == "harmony":
+            self.HB[:] = 0.0
+            self.OB[:] = 0.0
+            VS[S_H_AGE] = VS[S_H_N1] = VS[S_H_N2] = 0.0
         elif effect == "double":
             self.DBB[:] = 0.0
         elif effect == "delay":
@@ -803,12 +1321,16 @@ class VocalChain:
 
     def _recover(self):
         """Depois de uma amostra inválida: zera o estado (sem alocar) para o som voltar no próximo bloco."""
-        for a in (self.Z, self.X, self.KB, self.RW, self.DBB, self.DLB, self.PDB, self.RVB, self.RVFS):
+        for a in (self.Z, self.X, self.KB, self.RW, self.DBB, self.DLB, self.PDB, self.RVB, self.RVFS,
+                  self.DEC, self.TB, self.HB, self.OB):
             a[:] = 0.0
         VS = self.VS
-        for k in (S_G_ENV, S_C_GR, S_DS_EH, S_DS_EF, S_DL_LPL, S_DL_LPR, S_BAD):
+        for k in (S_G_ENV, S_C_GR, S_DS_EH, S_DS_EF, S_DL_LPL, S_DL_LPR, S_BAD, S_H_G, S_AT_F0, S_AT_MIDI,
+                  S_AT_NOTE, S_AT_CORR, S_AT_VOICED, S_AT_XF, S_AT_FADE, S_AT_WARM):
             VS[k] = 0.0
         VS[S_DS_G] = 1.0
+        VS[S_AT_R] = 1.0
+        VS[S_AT_RTGT] = 1.0
 
     def render(self, x, block=256):
         """Offline (testes/ferramentas): processa o sinal mono x e devolve a saída estéreo [len(x), 2]."""
@@ -864,6 +1386,60 @@ class VocalChain:
         VP[P_GL] = vol * pl
         VP[P_GR] = vol * pr
         VP[P_PLUG_POS] = float(round(v.get("plug_pos", 0)))
+        VP[P_TALK] = 0.0 if v.get("talk") else 1.0
+        VP[P_TALK_K] = onepole_coef(fs, 0.05)
+
+    def _tune_root(self):
+        """Tom em uso (0-11), ou None para aceitar qualquer nota."""
+        k = int(round(self.values["tune"]["key"]))
+        if k == KEY_CHROMATIC:
+            return None
+        return self.pad_root if k == KEY_FOLLOW_PAD else k - KEY_FIRST
+
+    def _upd_tune(self, v, VP, fs):
+        dec, hop, win, tmin, tmax = self._det
+        VP[P_FS] = fs
+        VP[P_D_DEC] = dec
+        VP[P_D_HOP] = hop
+        VP[P_D_W] = win
+        VP[P_D_TMIN] = max(2, tmin)
+        VP[P_D_TMAX] = tmax
+        VP[P_D_ENERGY] = win * db(-55.0) ** 2           # abaixo disso (RMS) não procura nota
+        VP[P_D_CHUNK] = hop * dec
+        self.BQ[BQ_D1] = biquad("lp", fs, 3000.0, q=0.5412)
+        self.BQ[BQ_D2] = biquad("lp", fs, 3000.0, q=1.3066)
+        hop_s = hop * dec / fs
+        tau = 0.25 * (0.002 / 0.25) ** (v["speed"] / 100.0)     # 250 ms (natural) a 2 ms (efeito robótico)
+        VP[P_AT_COEF] = 1.0 if v["speed"] >= 99.5 else 1.0 - math.exp(-hop_s / tau)
+        VP[P_AT_UNV] = math.exp(-hop_s / 0.03)
+        VP[P_AT_TOL] = v["tolerance"]
+        VP[P_AT_AMT] = v["amount"] / 100.0
+        VP[P_AT_RK] = onepole_coef(fs, 0.002)
+        VP[P_AT_FSTEP] = 1.0 / (0.010 * fs)             # entra e sai em 10 ms, sem estalo
+        VP[P_AT_DMIN] = 0.001 * fs + 4.0
+        VP[P_AT_XFMIN] = 0.001 * fs
+        VP[P_AT_XFMAX] = 0.004 * fs
+        VP[P_AT_ON] = 1.0 if v["on"] and not self.values["track"].get("talk") else 0.0
+        root = self._tune_root()
+        VP[P_CHROM] = 1.0 if root is None else 0.0
+        if root is None:
+            self.NOTES[:] = 1.0
+        else:
+            allowed = np.zeros(12)
+            for step in SCALE_STEPS[int(round(v["scale"]))]:
+                allowed[(root + step) % 12] = 1.0
+            self.NOTES[:] = allowed
+
+    def _upd_harmony(self, v, VP, fs):
+        _name, one, two = HARMONY_VOICES[int(round(v["voices"]))]
+        VP[P_H_D1], VP[P_H_S1] = one
+        VP[P_H_N] = 1.0
+        if two is not None:
+            VP[P_H_D2], VP[P_H_S2] = two
+            VP[P_H_N] = 2.0
+        VP[P_H_MIX] = 0.8 * v["mix"] / 100.0
+        VP[P_H_WIDTH] = v["width"] / 100.0
+        VP[P_H_GK] = onepole_coef(fs, 0.02)
 
     def _upd_hpf(self, v, VP, fs):
         f = v["freq"]
@@ -968,7 +1544,18 @@ class VocalChain:
 
 
 _ON_SLOT = dict(hpf=P_HPF_ON, gate=P_G_ON, comp=P_C_ON, eq=P_EQ_ON, deess=P_DS_ON, double=P_DB_ON,
-                delay=P_DL_ON, reverb=P_RV_ON)
+                delay=P_DL_ON, reverb=P_RV_ON, tune=P_AT_ON, harmony=P_H_ON)
+
+
+def note_name(midi):
+    """Nome da nota MIDI, como A3 (69 é A4)."""
+    midi = int(midi)
+    return f"{NOTE_NAMES[midi % 12]}{midi // 12 - 1}"
+
+
+class _NoPlugins:
+    active = False
+    slots = ()
 
 
 def warmup(fs=48000.0):
@@ -991,3 +1578,9 @@ def warmup(fs=48000.0):
     v.process(src, 0, 64, mix)
     v.fx_chain = _Fake()
     v.process(src, 1, 64, mix)
+    # voz sintética até o detector achar a nota e o Autotune e a Harmonia entrarem de verdade
+    v.fx_chain = _NoPlugins
+    t = np.arange(64 * 40) / fs
+    voice = (0.2 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32).reshape(-1, 1)
+    for i in range(0, len(voice), 64):
+        v.process(voice[i:i + 64], 0, 64, mix)

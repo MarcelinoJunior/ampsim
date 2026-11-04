@@ -49,6 +49,10 @@ Source: "{#AmpDist}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs cr
 Name: "{autoprograms}\AmpSim"; Filename: "{app}\AmpSim.exe"; AppUserModelID: "AmpSim.App"
 Name: "{autodesktop}\AmpSim"; Filename: "{app}\AmpSim.exe"; AppUserModelID: "AmpSim.App"; Tasks: atalho
 
+[Registry]
+; confere a atualização ao ligar o computador (a opção da barra de baixo do AmpSim liga e desliga)
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "AmpSim Atualizacao"; ValueData: """{app}\AmpSim.exe"" --verificar-atualizacao"; Flags: uninsdeletevalue
+
 [Run]
 ; compila o áudio (Numba) agora, para a 1ª abertura não demorar ~1 minuto
 Filename: "{app}\AmpSim.exe"; Parameters: "--selftest ""{app}\instalacao.txt"""; StatusMsg: "Preparando o AmpSim (compila o áudio, cerca de 1 minuto)…"; Flags: runhidden waituntilterminated
@@ -56,10 +60,18 @@ Filename: "{app}\AmpSim.exe"; Description: "Abrir o AmpSim"; Flags: nowait posti
 ; atualização silenciosa (pelo próprio AmpSim): abre de novo no fim
 Filename: "{app}\AmpSim.exe"; Flags: nowait; Check: ReopenAfterSilent
 
+[InstallDelete]
+; sobra de uma atualização leve interrompida: não pode ser "desfeita" por cima da versão que está entrando
+Type: filesandordirs; Name: "{app}\_internal\_atualizacao"
+
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\_timbres"
 Type: files; Name: "{app}\instalacao.txt"
+; a atualização leve pode ter acrescentado arquivos que o desinstalador não conhece
 Type: filesandordirs; Name: "{app}\_internal\ampsim"
+Type: filesandordirs; Name: "{app}\_internal\assets"
+Type: filesandordirs; Name: "{app}\_internal\third_party\nam_models"
+Type: filesandordirs; Name: "{app}\_internal\_atualizacao"
 
 [Code]
 var

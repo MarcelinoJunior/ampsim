@@ -41,7 +41,7 @@ SKIP = {("amp", "model")}
 # quanto quiser); "que trava" manda alto num toque e 0 no seguinte (cada mensagem alterna). O tipo fica no
 # mapeamento ("latch": True); sem o campo (mapeamentos antigos) é momentâneo. Vale também no Pad/Piano.
 MIX_PARAM = Param("mix", "Mix", 0, 100, 100, "%")
-TRACK_TOGGLE_NAMES = {"on": "Liga/desliga", "mute": "Mudo", "phase": "Inverter fase"}
+TRACK_TOGGLE_NAMES = {"on": "Liga/desliga", "mute": "Mudo", "phase": "Inverter fase", "talk": "Modo fala"}
 
 
 # ------------------------------------------------------------------ o que cada id controla
@@ -145,7 +145,7 @@ def track_targets(track):
     """Todos os ids mapeáveis de uma trilha (na ordem da tela)."""
     out = [f"{track}/track/on"]
     if track == "vocal":
-        out += ["vocal/track/mute", "vocal/track/phase"]
+        out += ["vocal/track/mute", "vocal/track/phase", "vocal/track/talk"]
     for p in (VOCAL_TRACK_PARAMS if track == "vocal" else TRACK_PARAMS):
         out.append(f"{track}/track/{p.key}")
     if track == "vocal":

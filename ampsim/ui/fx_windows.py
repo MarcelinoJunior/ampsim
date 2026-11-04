@@ -57,8 +57,8 @@ REVERB_TIPS = {
     "chorus": "Chorus das teclas (o mesmo do knob “Chorus”).",
     "shimmer": "Brilho celestial (oitava acima) somado ao reverb (o mesmo do knob “Shimmer”).",
 }
-VOCAL_KEYS = ("hpf", "gate", "comp", "eq", "deess", "double", "delay", "reverb")
-VOCAL_SHORT = {"hpf": "Filtro", "gate": "Gate", "comp": "Comp", "eq": "EQ", "deess": "De-esser",
+VOCAL_KEYS = ("tune", "harmony", "hpf", "gate", "comp", "eq", "deess", "double", "delay", "reverb")
+VOCAL_SHORT = {"tune": "Autotune", "harmony": "Harmonia", "hpf": "Filtro", "gate": "Gate", "comp": "Comp", "eq": "EQ", "deess": "De-esser",
                "double": "Dobra", "delay": "Delay", "reverb": "Reverb"}
 
 

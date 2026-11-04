@@ -29,11 +29,12 @@ FX_SHORT = {"denoise": "Ruído", "gate": "Gate", "comp": "Comp", "overdrive": "D
             "cab": "Gabinete", "eq": "EQ", "chorus": "Chorus", "delay": "Delay", "reverb": "Reverb"}
 # tela Vocal: os pedais da cadeia de voz (dsp/vocal.py); os plugins VST3 ficam no PC
 VOCAL_FX = {e.key: e for e in VOCAL_EFFECTS}
-VOCAL_SHORT = {"hpf": "Filtro", "gate": "Gate", "comp": "Comp", "eq": "EQ", "deess": "Anti-S",
+VOCAL_SHORT = {"tune": "Autotune", "harmony": "Harmonia", "hpf": "Filtro", "gate": "Gate", "comp": "Comp", "eq": "EQ", "deess": "Anti-S",
                "double": "Dobra", "delay": "Delay", "reverb": "Reverb"}
 TRACK_VOL = next(p for p in TRACK_PARAMS if p.key == "volume")
 NAME_MAX = 60
-TRACK_COMMANDS = ("trilha_preset_passo", "trilha_preset", "trilha_volume", "trilha_on", "trilha_mute", "efeito_on",
+TRACK_COMMANDS = ("trilha_preset_passo", "trilha_preset", "trilha_volume", "trilha_on", "trilha_mute", "trilha_fala",
+                  "efeito_on",
                   "efeito_param", "trilha_salvar")
 
 
@@ -360,6 +361,11 @@ class Remote(QObject):
             if name != "vocal" or not isinstance(on, bool):       # só a Vocal tem mudo próprio
                 return
             win.dock._mute("vocal", on)
+        elif c == "trilha_fala":
+            on = msg.get("on")
+            if name != "vocal" or not isinstance(on, bool):       # só a Vocal tem modo fala
+                return
+            track.set_switch("talk", on)
         elif c == "efeito_on":
             eff, on = _str(msg.get("efeito")), msg.get("on")
             if eff not in fx_map or not isinstance(on, bool):
@@ -550,6 +556,9 @@ class Remote(QObject):
             e = self.win.engine
             out["mudo"] = bool(tv.get("mute"))
             out["pode_mutar"] = True
+            out["fala"] = bool(tv.get("talk"))
+            sung = t.tuner() if tv["on"] and e.running else None
+            out["nota"] = f"cantando {sung['note']}" if sung else ""
             aviso = ""
             if tv["on"] and e.running:
                 if not e.config.input_device or not e.vocal_channel_ok():

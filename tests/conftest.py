@@ -20,6 +20,12 @@ def _no_real_midi(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_update_log(monkeypatch):
+    """Nenhum teste escreve no atualizacao.log da pasta de verdade do usuário."""
+    monkeypatch.setattr("ampsim.updater.log", lambda text: None)
+
+
+@pytest.fixture(autouse=True)
 def _free_closed_windows():
     """Depois de cada teste: apaga de verdade as janelas fechadas com deleteLater() (fora de um laço de
     eventos o Qt só as apaga quando os eventos adiados são entregues) e recolhe os ciclos. Sem isto cada

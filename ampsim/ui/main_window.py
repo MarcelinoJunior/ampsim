@@ -45,6 +45,7 @@ from .widgets import find_data
 TITLES = {"guitar": "Guitarra", "bass": "Baixo", "pads": "Pad/Piano", "vocal": "Vocal"}
 NO_MIDI = "(nenhum)"
 PAGE_ORDER = ("guitar", "bass", "pads", "vocal")
+UPDATE_RETRY_MS = (30_000, 120_000, 600_000)     # sem internet ao abrir: tenta de novo depois de cada espera
 
 
 class _PageStack(QStackedWidget):
@@ -81,6 +82,8 @@ class _PageStack(QStackedWidget):
 
 class _UpdateBridge(QObject):
     done = Signal(object, str, bool)       # UpdateInfo ou None, erro, foi pedido à mão
+    found = Signal(object)                 # achou versão nova e vai baixar
+    progress = Signal(int, int)            # bytes baixados, total
 
 
 class _CtlBridge(QObject):
@@ -279,10 +282,15 @@ class MainWindow(QMainWindow):
         # atualização pelo GitHub: confere ao abrir (em segundo plano)
         self._update_bridge = _UpdateBridge(self)
         self._update_bridge.done.connect(self._update_done)
+        self._update_bridge.found.connect(self._update_found)
+        self._update_bridge.progress.connect(self._update_progress)
         self._update_thread = None
+        self._update_tries = 0
+        self._update_name = ""
+        self._update_pct = -1
         self.topbar.update_btn.clicked.connect(lambda *_: self.restart())
         self.topbar.version_btn.clicked.connect(lambda *_: self.show_about())
-        self.dock.auto_update.toggled.connect(lambda on: setattr(self, "auto_update", on))
+        self.dock.auto_update.toggled.connect(self._set_auto_update)
         self._show_version()
         # a pasta pode ganhar uma versão nova com o programa aberto (git pull, atualização feita
         # por outra janela): aí o botão de reiniciar aparece mesmo sem nada para baixar
@@ -290,8 +298,10 @@ class MainWindow(QMainWindow):
         self.stale_timer = QTimer(self)
         self.stale_timer.timeout.connect(self._check_stale)
         self.stale_timer.start(30000)
-        if self.auto_update and not os.environ.get("AMPSIM_NO_UPDATE"):    # testes não acessam a rede
-            QTimer.singleShot(2500, self.check_updates)
+        if not os.environ.get("AMPSIM_NO_UPDATE"):                         # testes não acessam a rede
+            updater.set_boot_check(self.auto_update)
+            if self.auto_update:
+                QTimer.singleShot(2500, self.check_updates)
         # tela remota (celular/tablet na rede): liga sozinho se ficou ligado da última vez
         self.remote = Remote(self)
         self.topbar.web_btn.clicked.connect(lambda *_: self.open_webserver())
@@ -1069,27 +1079,70 @@ class MainWindow(QMainWindow):
         self.dock.version_label.setText(f"Versão {version_text()} · {sha[:7] or '?'} ({mode})" +
                                         (f"\n{extra}" if extra else ""))
 
+    def _set_auto_update(self, on):
+        self.auto_update = on
+        updater.set_boot_check(on)
+
     def check_updates(self, manual=False):
         """Confere o GitHub numa thread; com atualização automática, já baixa e instala."""
         if self._update_thread is not None and self._update_thread.is_alive():
+            if manual:
+                QMessageBox.information(self, "Atualizações",
+                                        "O AmpSim já está procurando ou baixando a atualização.\n"
+                                        "O botão “Reiniciar para atualizar” aparece na barra de cima quando terminar.")
             return
         auto = self.auto_update and not manual
         self.dock.version_label.setText("Procurando atualização…")
+        bridge = self._update_bridge
 
         def work():
             try:
-                info = updater.check_and_apply(auto=auto)
-                self._update_bridge.done.emit(info, "", manual)
+                info = updater.check_and_apply(auto=auto, on_found=bridge.found.emit, progress=bridge.progress.emit)
+                bridge.done.emit(info, "", manual)
             except Exception as exc:  # noqa: BLE001 - rede/GitHub/disco: só avisa
-                self._update_bridge.done.emit(None, str(exc), manual)
+                bridge.done.emit(None, str(exc), manual)
         self._update_thread = threading.Thread(target=work, daemon=True)
         self._update_thread.start()
 
+    def _download_update(self, info):
+        """Baixa numa thread o que foi aprovado à mão (o instalador leva minutos: a tela não pode travar)."""
+        self._update_found(info)
+        bridge = self._update_bridge
+
+        def work():
+            try:
+                info.notes = updater.apply(info, progress=bridge.progress.emit) or ["ok"]
+                bridge.done.emit(info, "", True)
+            except Exception as exc:  # noqa: BLE001 - rede/GitHub/disco: só avisa
+                bridge.done.emit(None, str(exc), True)
+        self._update_thread = threading.Thread(target=work, daemon=True)
+        self._update_thread.start()
+
+    def _update_found(self, info):
+        self._update_name = info.version or info.label()
+        self._update_pct = -1
+        self.topbar.set_update(f" Baixando {self._update_name}…", " Baixando…", enabled=False)
+        self.topbar.update_btn.setToolTip("Baixando em segundo plano: pode continuar tocando.\n"
+                                          "Quando terminar, clique para reiniciar com a versão nova.")
+        self._show_version(f"Baixando a versão {self._update_name}…")
+
+    def _update_progress(self, done, total):
+        pct = done * 100 // total if total else -1
+        if pct != self._update_pct:
+            self._update_pct = pct
+            self.topbar.set_update(f" Baixando {self._update_name}… {pct}%", f" Baixando {pct}%", enabled=False)
+
     def _update_done(self, info, error, manual):
         if info is None:
+            updater.log(f"falhou: {error}")
+            self.topbar.hide_update()                       # sobra do "Baixando…"
             self._show_version("Sem conexão com o GitHub agora." if not manual else f"Erro: {error}")
             if manual:
-                QMessageBox.information(self, "Atualizações", f"Não foi possível verificar agora.\n\n{error}")
+                QMessageBox.information(self, "Atualizações",
+                                        f"Não foi possível verificar ou baixar agora.\n\n{error}")
+            elif self._update_tries < len(UPDATE_RETRY_MS):  # a internet pode ainda não ter voltado
+                QTimer.singleShot(UPDATE_RETRY_MS[self._update_tries], self.check_updates)
+                self._update_tries += 1
             return
         if info.notes:                                   # instalou
             self._update_ready(info)
@@ -1098,12 +1151,7 @@ class MainWindow(QMainWindow):
             if QMessageBox.question(self, "Atualização disponível",
                                     f"Nova versão no GitHub: {info.label()}\n{info.message}\n\n"
                                     "Baixar e instalar agora?") == QMessageBox.Yes:
-                try:
-                    info.notes = updater.apply(info) or ["ok"]
-                except Exception as exc:  # noqa: BLE001
-                    QMessageBox.warning(self, "Atualizações", f"Não foi possível atualizar:\n{exc}")
-                    return
-                self._update_ready(info)
+                self._download_update(info)
             return
         if self._check_stale():
             return
@@ -1115,7 +1163,7 @@ class MainWindow(QMainWindow):
     def _check_stale(self):
         now = updater.local_commit()
         if self._running_commit and now and now != self._running_commit:
-            self.topbar.update_btn.setVisible(True)
+            self.topbar.set_update(" Reiniciar para atualizar", " Reiniciar")
             self.topbar.update_btn.setToolTip("Os arquivos do AmpSim já estão numa versão mais nova que a aberta.\n"
                                               "Clique para reiniciar e usar a versão nova.")
             self._show_version("Versão nova já instalada na pasta: reinicie para usar.")
@@ -1124,12 +1172,13 @@ class MainWindow(QMainWindow):
 
     def _update_ready(self, info):
         notes = [n for n in info.notes if n != "ok"]
-        self.topbar.update_btn.setVisible(True)
+        updater.log(f"versão {info.label()} pronta para reiniciar")
+        self.topbar.set_update(" Reiniciar para atualizar", " Reiniciar")
         self.topbar.update_btn.setToolTip(f"Versão {info.label()}: {info.message}\n"
                                           "Clique para reiniciar o AmpSim com a versão nova")
         self._show_version(f"Versão {info.label()} instalada: reinicie para usar." +
                            (" " + " ".join(notes) if notes else ""))
-        self.flash_status("Atualização instalada · clique em “Reiniciar para atualizar”")
+        self.flash_status("Atualização pronta")
 
     def show_about(self):
         from .about import AboutDialog

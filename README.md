@@ -12,6 +12,25 @@ não tem certificado pago). Depois de instalado, o AmpSim se atualiza sozinho.
 
 > 🐧📱 **Em breve:** versão para **Linux** e para **smartphone**.
 
+### ✨ Novidades da versão 1.8
+
+- 🎤 **Autotune ao vivo na Vocal**: corrige a afinação enquanto você canta, com só alguns milissegundos de atraso. Você
+  escolhe o **tom da música** e a **escala**, deixa **sem tom** (vale qualquer nota) ou segue o **tom do pad**. Tem
+  **Velocidade** (natural até o efeito robótico), **Quantidade** e **Tolerância**.
+- 🎶 **Harmonia automática**: uma ou duas vozes geradas a partir da sua (terça, quinta, oitava…), nas notas certas do tom.
+- 🎯 **Afinador na tela**: mostra a nota que está sendo cantada e quantos cents ela está fora, mesmo com o Autotune
+  desligado, para quem quer só conferir.
+- 🗣️ **Modo fala**: um botão (que dá para pôr num pedal MIDI) tira autotune, harmonia, dobra, delay e reverb para falar
+  entre as músicas, sem perder os ajustes. Também está no celular.
+- ★ **3 presets novos de voz**: *Afinação natural (culto)*, *Afinação forte (efeito)* e *Harmonia em terças*.
+- 🔄 **Atualização ao ligar o computador**: o AmpSim confere se há versão nova ao ligar o PC, mesmo fechado, e
+  pergunta se quer atualizar. A opção fica em **Atualizações**, na barra de baixo.
+- ⬇️ **Download à vista**: ao abrir, a barra de cima mostra **Baixando… %** em vez de baixar em silêncio, e sem
+  internet o AmpSim tenta de novo sozinho.
+- 🪶 **Atualização leve**: a partir da 1.8, a maioria das atualizações baixa só o que mudou no AmpSim, em vez do
+  instalador inteiro. Ele troca os arquivos ao reiniciar, confere se tudo funciona e, se algo der errado, volta
+  sozinho para a versão anterior. O instalador completo só é usado quando as bibliotecas mudam.
+
 ### ✨ Novidades da versão 1.7
 
 - 🎸 **Canal na trilha** (Guitarra e Baixo, à direita): **Gate, Ganho e Compressor** em knobs de painel, sempre à
@@ -290,14 +309,37 @@ Todas as abas seguem o mesmo desenho:
 3. Escolha um preset ★ (comece por **Voz limpa (culto)**) e ajuste a **Entrada** cantando forte,
    até o medidor chegar perto do amarelo sem acender o **CLIP**.
 
+- **Afinação**: **Autotune** e **Harmonia** (veja abaixo).
 - **Limpeza**: Filtro de graves, Noise gate (some o chiado entre as frases) e De-esser.
 - **Voz**: Compressor vocal (um controle de "Quantidade") e EQ de voz (Graves, Corpo, Presença,
   Brilho), com a curva desenhada embaixo.
 - **Ambiente**: Dobra (engrossa a voz), Delay (em ms ou no BPM) e Reverb (sala, hall, placa).
-- **FX**: até 4 plugins VST3, antes ou depois da dobra/delay/reverb.
+- **FX**: até 4 plugins VST3, antes ou depois da harmonia/dobra/delay/reverb.
+- **Modo fala**: tira autotune, harmonia, dobra, delay e reverb para falar entre as músicas, sem perder os ajustes. O
+  que já estava soando no delay e no reverb termina sozinho, sem corte.
 - Na mesa (barra de baixo) há o fader **Vocal** com mudo (**Alt+V**). A saída passa pelo
   compressor/limitador do Master, que protege as caixas. Microfonia: abaixe o Volume ou o
   retorno, não a Entrada.
+
+### Autotune e Harmonia
+
+O LED do pedal liga e desliga a correção. Em **Tom**, escolha:
+
+| Opção | O que faz |
+|---|---|
+| **Sem tom (qualquer nota)** | afina para a nota mais próxima, seja ela qual for |
+| **C, C#, D…** + **Maior/Menor** | afina só para as notas da escala do tom (o mais seguro quando você sabe o tom da música) |
+| **Seguir o tom do pad** | usa o tom do Pad contínuo, quando ele está em tom fixo; sem pad tocando ou seguindo acordes, vale qualquer nota |
+
+- **Velocidade**: baixa fica natural e mantém o vibrato; **100%** gruda na nota na hora (o efeito robótico).
+- **Quantidade**: quanto do erro é corrigido. **Tolerância**: nota que já está perto da certa não é mexida.
+- O **afinador** dentro do pedal mostra a nota cantada, os cents e o atraso, e funciona com o pedal desligado.
+- Trocar de preset **não muda o tom**: ele é da música, não do timbre.
+- O atraso costuma ficar entre 1 e 6 ms, mais o buffer da placa. Vozes muito graves atrasam um pouco mais.
+- A **Harmonia** só canta em notas sustentadas (some no "S" e na respiração) e usa o tom do Autotune, mesmo com o pedal
+  dele desligado. Sem tom escolhido, os intervalos são fixos e nem sempre são as notas da música.
+- A afinação funciona com **uma voz por vez**: num microfone com duas pessoas ou com muito instrumento vazando, ela pode
+  errar a nota.
 
 ## Plugins VST3 (botão FX)
 
@@ -423,8 +465,9 @@ dá para pôr num knob do teclado; como o Master, fica na sessão e trocar de pr
 (◀ ▶); trocar o preset do Pad/Piano e as camadas (desligar a L2, remover a L3/L4), e **💾 Salvar setup** (guarda o timbre atual em
 *Meus timbres*); na **Guitarra** e no **Baixo**: preset (◀ ▶ ou a lista), volume e liga/desliga da
 trilha, os pedais (toque liga/desliga, segure para ajustar os knobs dele) e **💾 Salvar preset**;
-na **Vocal**, o mesmo, com os pedais **Mic** (liga/desliga o microfone), Filtro, Gate, Comp, EQ, Anti-S,
-Dobra, Delay e Reverb (o fader Vocal só aparece para quem tem a tela Vocal).
+na **Vocal**, o mesmo, com os pedais **Mic** (liga/desliga o microfone), **Fala** (modo fala), Autotune, Harmonia,
+Filtro, Gate, Comp, EQ, Anti-S, Dobra, Delay e Reverb, e a nota que está sendo cantada no alto da tela (o fader Vocal só
+aparece para quem tem a tela Vocal).
 Tudo vale na hora nos dois lados, sem trocar a aba do PC, e vários aparelhos podem ficar conectados
 ao mesmo tempo. O número no canto (ex. *4 ms*) é o atraso da rede.
 

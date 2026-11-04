@@ -99,6 +99,8 @@ def selftest(out_path):
         from .vocal_presets import DEFAULT_VOCAL_PRESET, VOCAL_FACTORY
         voc = e.tracks["vocal"]
         voc.apply_preset(VOCAL_FACTORY[DEFAULT_VOCAL_PRESET])
+        voc.set_on("tune", True)
+        voc.set_on("harmony", True)
         voc.set_switch("on", True)
         ch = e.input_channel["vocal"]
         mic = np.zeros((256, ch + 1), np.float32)
@@ -108,9 +110,15 @@ def selftest(out_path):
             mic[:, ch] = 0.2 * np.sin(2 * np.pi * 220.0 * (np.arange(256) + b * 256) / e.fs)
             e._render(mic, out, 256)
             vpk = max(vpk, voc.meters()[1])
+        sung = voc.tuner()
+        voc.set_on("tune", False)
+        voc.set_on("harmony", False)
         voc.set_switch("on", False)
         vocal_ok = 0.05 < vpk < 2.0 and bool(np.isfinite(out).all())
         lines.append(f"trilha Vocal (microfone simulado): {'ok' if vocal_ok else 'NÃO'} · pico {vpk:.3f}")
+        tune_ok = bool(sung) and sung["note"] == "A3"
+        lines.append(f"autotune e harmonia: {'ok' if tune_ok else 'NÃO'} · nota {sung['note'] if sung else 'nenhuma'}")
+        vocal_ok = vocal_ok and tune_ok
         from .ui.widgets import PHOTO_DIR
         lines.append(f"fotos dos timbres: {len(os.listdir(PHOTO_DIR))}")
         ok = peak > 0.01 and np.isfinite(out).all() and inst.sf is not None and vocal_ok
@@ -154,6 +162,20 @@ def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "--selftest":
         sys.exit(selftest(sys.argv[2]))
     _install_error_log()
+    if getattr(sys, "frozen", False):
+        from . import light_update, updater
+
+        if len(sys.argv) >= 3 and sys.argv[1] == updater.APPLY_ARG:          # pacote leve, ao reiniciar
+            sys.exit(light_update.run(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 0))
+        if light_update.recover():            # troca interrompida: recomeça já com os arquivos restaurados
+            import subprocess
+
+            subprocess.Popen([sys.executable, *sys.argv[1:]], env=light_update._child_env(), close_fds=True)
+            sys.exit(0)
+    if len(sys.argv) >= 2 and sys.argv[1] == "--verificar-atualizacao":      # ao ligar o computador
+        from .boot_update import run
+
+        sys.exit(run())
     # A thread de áudio precisa do GIL a cada callback: trocar de thread mais rápido que o
     # padrão (5 ms) evita que a UI segure o GIL por um buffer inteiro.
     sys.setswitchinterval(0.0005)

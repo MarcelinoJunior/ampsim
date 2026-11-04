@@ -1,13 +1,13 @@
 """Aba Vocal: microfone com cadeia de voz (dsp/vocal.py), sem amplificador nem gabinete.
 
 Layout (igual às abas Guitarra/Baixo):
-    centro: pedais em três fileiras (Limpeza, Voz, Ambiente) e a curva do filtro + EQ
-    direita: trilha (liga, mudo, fase, entrada, volume, pan, medidores, clip) e os plugins VST3 (FX)
+    centro: pedais em quatro fileiras (Afinação, Limpeza, Voz, Ambiente) e a curva do filtro + EQ
+    direita: trilha (liga, mudo, fase, modo fala, entrada, volume, pan, medidores, clip) e os plugins VST3 (FX)
 
 Cada controle tem um identificador estável "vocal/<efeito>/<parâmetro>" (propriedade Qt "ctrl_id" e
 VocalPage.controls_by_id), usado pelo mapeamento MIDI (midi_map.py; botão direito "Mapear controle físico…",
 ui/ctl_map_ui.py). Os liga/desliga dos efeitos são "vocal/<efeito>/on"; os da trilha são "vocal/track/on",
-"vocal/track/mute" e "vocal/track/phase".
+"vocal/track/mute", "vocal/track/phase" e "vocal/track/talk".
 """
 import math
 import time
@@ -27,7 +27,8 @@ from .panels import EffectPanel, _VLabel, _combo, _small
 from .theme import ACCENT, C
 from .widgets import Knob, Meter, ToggleSwitch, find_data
 
-ROWS = (("Limpeza", ("hpf", "gate", "deess")),
+ROWS = (("Afinação", ("tune", "harmony")),
+        ("Limpeza", ("hpf", "gate", "deess")),
         ("Voz", ("comp", "eq")),
         ("Ambiente", ("double", "delay", "reverb")))
 CLIP_HOLD_S = 1.5
@@ -75,6 +76,64 @@ class _GrBar(QWidget):
         qp.setPen(QColor(C["text"]))
         qp.drawText(QRectF(0, 0, w - 3, h), Qt.AlignRight | Qt.AlignVCenter,
                     f"−{self.shown:.0f} dB" if self.shown >= 0.5 else "0 dB")
+
+
+class _TunerView(QWidget):
+    """Afinador do pedal Autotune: a nota que está sendo cantada e quantos cents ela está fora. Funciona com o
+    pedal desligado também, para quem só quer conferir a afinação."""
+    GOOD_CENTS = 10.0
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(190, 40)
+        self.setToolTip("Afinador: a nota que você está cantando e o quanto ela está fora.\n"
+                        "Traço no centro e verde: afinado. Para a esquerda: abaixo. Para a direita: acima.")
+        self.info = None
+        self.tuning = False
+        self.latency = 0.0
+
+    def push(self, info, tuning, latency):
+        state = (None if info is None else (info["note"], round(info["cents"] / 2.0), info["target"]),
+                 tuning, round(latency))
+        if state == getattr(self, "_state", ()):
+            return
+        self._state = state
+        self.info, self.tuning, self.latency = info, tuning, latency
+        self.update()
+
+    def paintEvent(self, _):
+        qp = QPainter(self)
+        qp.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        qp.fillRect(0, 0, w, h, QColor("#08101b"))
+        info = self.info
+        f = QFont(self.font())
+        f.setPointSizeF(13.0)
+        f.setBold(True)
+        qp.setFont(f)
+        good = info is not None and abs(info["cents"]) <= self.GOOD_CENTS
+        qp.setPen(QColor(C["green"] if good else (C["text"] if info else C["faint"])))
+        qp.drawText(QRectF(4, 0, 50, h), Qt.AlignCenter, info["note"] if info else "—")
+        bar = QRectF(60, 9, w - 68, 8)
+        qp.fillRect(bar, QColor(C["card"]))
+        mid = bar.center().x()
+        qp.setPen(QPen(QColor(C["dim"]), 1))
+        qp.drawLine(QPointF(mid, bar.top() - 2), QPointF(mid, bar.bottom() + 2))
+        if info:
+            x = mid + bar.width() / 2 * max(-1.0, min(1.0, info["cents"] / 50.0))
+            qp.setPen(QPen(QColor(C["green"] if good else C["accent"]), 3))
+            qp.drawLine(QPointF(x, bar.top() - 2), QPointF(x, bar.bottom() + 2))
+        f = QFont(self.font())
+        f.setPointSizeF(7.5)
+        qp.setFont(f)
+        qp.setPen(QColor(C["dim"]))
+        if not info:
+            txt = "cante para ver a nota"
+        elif self.tuning and info["target"]:
+            txt = f"{info['cents']:+.0f} ¢ → {info['target']} · atraso {self.latency:.0f} ms"
+        else:
+            txt = f"{info['cents']:+.0f} ¢ · sem correção"
+        qp.drawText(QRectF(60, 20, w - 62, 18), Qt.AlignLeft | Qt.AlignVCenter, txt)
 
 
 class VocalCurve(QWidget):
@@ -159,6 +218,8 @@ class VocalPage(QWidget):
         bl.setContentsMargins(0, 0, 0, 0)
         bl.setSpacing(8)
         intro = QFrame()
+        self.intro = intro
+        self._compact = False
         intro.setObjectName("card")
         il = QVBoxLayout(intro)
         il.setContentsMargins(12, 8, 12, 8)
@@ -170,6 +231,7 @@ class VocalPage(QWidget):
                      "A saída passa pelo compressor/limitador do Master, que protege as caixas.")
         tip.setWordWrap(True)
         il.addWidget(tip)
+        self.intro_lines = (t, tip)
         self.warn_label = QLabel("")
         self.warn_label.setObjectName("warn")
         self.warn_label.setWordWrap(True)
@@ -233,6 +295,26 @@ class VocalPage(QWidget):
         gate.layout().itemAt(0).layout().addWidget(self.gate_state)
         dl = self.panel_by_key["delay"]
         dl.controls["sync"].currentIndexChanged.connect(lambda *_: self._sync_delay_time())
+        tune = self.panel_by_key["tune"]
+        self.tuner_view = _TunerView()
+        tune.layout().itemAt(1).layout().addWidget(self.tuner_view)
+        tune.controls["key"].setToolTip(
+            "Tom da música.\nSem tom: afina para a nota mais próxima, qualquer que seja.\n"
+            "Com tom: afina só para as notas da escala, e a Harmonia acerta os intervalos.\n"
+            "Seguir o tom do pad: usa o tom do Pad contínuo, quando ele está tocando em tom fixo.\n"
+            "Trocar de preset não muda o tom.")
+        tune.controls["scale"].setToolTip("Escala do tom escolhido")
+        tune.controls["speed"].setToolTip("Baixa: natural, mantém o vibrato. Alta: a nota gruda na hora (efeito "
+                                          "robótico em 100%).")
+        tune.controls["amount"].setToolTip("Quanto do erro é corrigido. 100%: chega na nota certa.")
+        tune.controls["tolerance"].setToolTip("Nota que já está até esse tanto de cents da certa não é mexida.")
+        harmony = self.panel_by_key["harmony"]
+        harmony.controls["voices"].setToolTip("Vozes geradas a partir da sua. Só cantam em notas sustentadas.")
+        harmony.controls["mix"].setToolTip("Volume das vozes de harmonia")
+        harmony.controls["width"].setToolTip("Abre as duas vozes para os lados (só nas opções de duas vozes)")
+        self.harmony_note = _small("")
+        harmony.layout().itemAt(1).layout().addWidget(self.harmony_note)
+        tune.controls["key"].currentIndexChanged.connect(lambda *_: self._sync_key_note())
 
     def _build_side(self, accent):
         side = QFrame()
@@ -280,6 +362,15 @@ class VocalPage(QWidget):
         self._register(ctrl_id("track", "phase"), self.phase_btn)
         row.addWidget(self.phase_btn, 1)
         lay.addLayout(row)
+        self.talk_btn = QPushButton("Modo fala")
+        self.talk_btn.setCheckable(True)
+        self.talk_btn.setFocusPolicy(Qt.NoFocus)
+        self.talk_btn.setToolTip("Para falar entre as músicas: tira na hora o autotune, a harmonia, a dobra, o delay "
+                                 "e o reverb,\nsem perder os ajustes. Aperte de novo para voltar a cantar. Dá para "
+                                 "mapear num pedal (botão direito).")
+        self.talk_btn.clicked.connect(lambda on: self._switch("talk", on))
+        self._register(ctrl_id("track", "talk"), self.talk_btn)
+        lay.addWidget(self.talk_btn)
 
         card = QFrame()
         card.setObjectName("card")
@@ -319,7 +410,7 @@ class VocalPage(QWidget):
         lay.addWidget(_small("Os plugins entram:"))
         self.plug_pos = _combo()
         self.plug_pos.addItems(PLUG_POS_PARAM.choices)
-        self.plug_pos.setToolTip("Antes: o plugin recebe a voz limpa (ex.: afinador, EQ) e a dobra/delay/reverb "
+        self.plug_pos.setToolTip("Antes: o plugin recebe a voz limpa (ex.: EQ) e a harmonia/dobra/delay/reverb "
                                  "vêm depois.\nNo fim: depois de toda a cadeia (ex.: um reverb próprio).")
         self.plug_pos.currentIndexChanged.connect(lambda i: self._track_param("plug_pos", float(i)))
         self._register(ctrl_id("track", "plug_pos"), self.plug_pos)
@@ -346,8 +437,13 @@ class VocalPage(QWidget):
             win.open_fx("track", "vocal")
 
     def set_compact(self, on):
-        """Barra inferior aberta: a curva sai da tela (sobra altura para os pedais)."""
+        """Barra inferior aberta: a curva e a explicação saem da tela (sobra altura para os pedais). Um aviso
+        (buffer alto, canal que não existe) continua aparecendo."""
+        self._compact = on
         self.curve.setVisible(not on)
+        for line in self.intro_lines:
+            line.setVisible(not on)
+        self.intro.setVisible(not on or bool(self.warn_label.text()))
 
     def _switch(self, key, on):
         self.track().set_switch(key, on)
@@ -374,6 +470,8 @@ class VocalPage(QWidget):
             txt = "⚠ voz no MUDO"
         elif v["volume"] <= -59.9:
             txt = "⚠ trilha muda (volume no mínimo)"
+        elif v.get("talk"):
+            txt = "Modo fala: voz sem autotune, harmonia, dobra, delay e reverb"
         else:
             txt = ""
         self.mute_label.setText(txt)
@@ -387,6 +485,12 @@ class VocalPage(QWidget):
         self.mute_btn.setText("MUDO" if v["mute"] else "Mudo")
         self.mute_btn.setStyleSheet(TOGGLE_ON if v["mute"] else "")
         self.phase_btn.setStyleSheet(TOGGLE_PHASE_ON if v["phase"] else "")
+        self.talk_btn.setStyleSheet(TOGGLE_PHASE_ON if v.get("talk") else "")
+
+    def _sync_key_note(self):
+        """Aviso da Harmonia: sem tom ela usa intervalos fixos, que nem sempre são as notas da música."""
+        no_key = self.track().tune_key_text() == "qualquer nota"
+        self.harmony_note.setText("Escolha o Tom no Autotune\npara acertar as notas" if no_key else "")
 
     def _sync_delay_time(self):
         dl = self.panel_by_key["delay"]
@@ -397,7 +501,8 @@ class VocalPage(QWidget):
 
     def refresh(self):
         v = self.track().values["track"]
-        for w, key in ((self.enabled, "on"), (self.mute_btn, "mute"), (self.phase_btn, "phase")):
+        for w, key in ((self.enabled, "on"), (self.mute_btn, "mute"), (self.phase_btn, "phase"),
+                       (self.talk_btn, "talk")):
             w.blockSignals(True)
             w.setChecked(bool(v[key]))
             w.blockSignals(False)
@@ -409,6 +514,7 @@ class VocalPage(QWidget):
         for p in self.panels:
             p.refresh()
         self._sync_delay_time()
+        self._sync_key_note()
         self._update_mute_label()
         self._style_buttons()
         self.curve.sync(force=True)
@@ -435,6 +541,7 @@ class VocalPage(QWidget):
         if txt != self.warn_label.text():
             self.warn_label.setText(txt)
         self.warn_label.setVisible(bool(txt))
+        self.intro.setVisible(not self._compact or bool(txt))
 
     def _set_clip(self, on):
         self.clip_label.setStyleSheet(
@@ -459,6 +566,7 @@ class VocalPage(QWidget):
         if self.isVisible():
             self.comp_gr.push(gr)
             self.deess_gr.push(ds)
+            self.tuner_view.push(t.tuner() if t.on else None, t.tune_active(), t.tune_latency_ms())
             if pin > SIGNAL_FLOOR:
                 self._signal_at = now
             # microfone desligado ou sem sinal: nada aceso (o "aberto" verde sem voz confundia)
@@ -477,6 +585,7 @@ class VocalPage(QWidget):
             if self._tick % 10 == 0:
                 self.curve.sync()
                 self._update_warning()
+                self._sync_key_note()               # no "Seguir o tom do pad", o tom muda junto com o pad
         return pout
 
     # ------------------------------------------------------------------ presets
@@ -494,14 +603,10 @@ class VocalPage(QWidget):
         self.preset.blockSignals(False)
 
     def apply_preset_data(self, data):
-        """Preset de voz: efeitos e plugins. Liga/desliga, mudo, volume e ganho de entrada não mudam."""
-        data = data if isinstance(data, dict) else {}
-        keep = dict(self.track().values["track"])
-        values = dict(data.get("values", {})) if isinstance(data.get("values"), dict) else {}
-        values["track"] = keep
+        """Preset de voz: efeitos e plugins. Liga/desliga, mudo, volume, ganho de entrada e o tom não mudam."""
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            self.track().load_state({"values": values, "fx_chain": data.get("fx_chain", [])})
+            self.track().apply_preset(data)
         finally:
             QApplication.restoreOverrideCursor()
         self.refresh()
