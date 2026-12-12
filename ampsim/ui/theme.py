@@ -40,6 +40,7 @@ QToolTip {{ background: {card2}; color: {text}; border: 1px solid {border2}; pad
 QFrame#topbar {{ background: {panel}; border-bottom: 1px solid {border}; }}
 QFrame#side, QFrame#dock, QFrame#center {{ background: {panel}; border: 1px solid {border}; border-radius: 10px; }}
 QFrame#card, QFrame#effect {{ background: {card}; border: 1px solid {border}; border-radius: 10px; }}
+QFrame#strip {{ background: {panel}; border: 1px solid {border}; border-radius: 6px; }}
 QFrame#amppanel {{ background: transparent; border: none; }}
 QFrame#sep {{ background: {border}; max-width: 1px; min-width: 1px; }}
 QWidget#ampface QWidget {{ background: transparent; }}

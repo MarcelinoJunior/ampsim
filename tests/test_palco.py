@@ -300,7 +300,7 @@ def test_tracks_volume_pan_mute_and_fx(win, app):
     assert "Volume pad contínuo" in inst.mutes
     tl.rows["pad"].mute.click()
     assert "Volume pad contínuo" not in inst.mutes
-    win.palco.comp.amount.setValue(60)                         # quanto comprimir: na caixa do compressor
+    win.palco.mixer.strips["out0"].comp.setValue(60.0, emit=True)     # quanto comprimir: na faixa da saída
     assert inst.levels["comp"] == 60 and "60%" in tl.master.sub.text()
     tl.rows["drums"].fx.click()
     dlg = win.__dict__["_bus_windows"]["drums"]
@@ -349,9 +349,8 @@ def test_meters_lanes_and_compressor_presets(win, app):
     assert tl.rows["in1"].meters.clip                                # nada plugado: mostra a entrada 2 (no máximo)
     assert tl.master.meters.m_out.level > 0.5 and tl.master.lane.hist[-1] > 0.8
     assert len([i for i in p.inputs.items if i[1].isVisible()]) == 2
-    forte = next(x for x in p.comp.presets.buttons() if x.property("preset") == "Forte")
-    forte.click()
-    assert outcomp.preset_name(win.engine.comp_settings) == "Forte" and forte.isChecked()
+    p.mixer.set_comp_preset("Forte")
+    assert outcomp.preset_name(win.engine.comp_settings) == "Forte"
 
 
 def test_keys_mode_combo(win):
@@ -458,3 +457,145 @@ def test_many_inputs_scroll_only_the_track_list(app, dirs):
         assert w.width() == 1366
     finally:
         close(app, w)
+
+
+# ------------------------------------------------------------------ mesa (faders)
+def test_mixer_has_one_strip_per_track_then_the_outputs(win, app):
+    mx = win.palco.mixer
+    mx.output_pairs = lambda: 2
+    mx.refresh()
+    keys = list(mx.strips)
+    assert keys == ["guitar", "bass", "vocal", "pad", "drums", "out0", "out1"]
+    s = mx.strips
+    for k in ("guitar", "bass", "vocal"):
+        assert s[k].gear is not None and s[k].gain is not None and s[k].comp is not None and s[k].fx is not None
+    for k in ("pad", "drums"):
+        assert s[k].gear is None and s[k].gain is None and s[k].comp is None and s[k].fx is not None
+    assert s["out0"].where.text() == "Master" and s["out1"].where.text() == "nada"
+    assert s["out0"].fx.isEnabled() and not s["out1"].fx.isEnabled()
+    assert s["out0"].name.text() == "Saída 1-2" and s["out1"].name.text() == "Saída 3-4"
+    win.grab()
+
+
+def test_mixer_faders_gain_and_comp_move_the_same_settings(win, app):
+    e = win.engine
+    mx = win.palco.mixer
+    g = mx.strips["guitar"]
+    g.fader.slider.setValue(50)
+    from ampsim.ui.palco_page import VOL_RANGE
+    lo, hi = VOL_RANGE
+    assert e.tracks["guitar"].values["track"]["volume"] == pytest.approx(lo + (hi - lo) * 0.5)
+    g.gain.setValue(6.0, emit=True)
+    assert e.tracks["guitar"].values["track"]["input_gain"] == pytest.approx(6.0)
+    g.comp.setValue(40.0, emit=True)
+    c = e.tracks["guitar"].values["comp"]
+    assert c["on"] and c["threshold"] == pytest.approx(-20.0)
+    g.comp.setValue(0.0, emit=True)
+    assert not e.tracks["guitar"].values["comp"]["on"]
+    v = mx.strips["vocal"]
+    e.tracks["vocal"].set_switch("on", True)
+    mx.refresh()
+    v.comp.setValue(70.0, emit=True)
+    assert e.tracks["vocal"].values["comp"]["amount"] == pytest.approx(70.0) and e.tracks["vocal"].values["comp"]["on"]
+    mx.strips["drums"].fader.slider.setValue(50)
+    from ampsim.ui.funcs import FUNC_RANGES, func_value
+    _, lo, hi, _ = FUNC_RANGES["Volume bateria"]
+    assert func_value(e, "Volume bateria") == pytest.approx(lo + (hi - lo) * 0.5, abs=(hi - lo) * 0.02)
+    mx.strips["out0"].comp.setValue(35.0, emit=True)
+    assert win.inst.levels["comp"] == pytest.approx(35, abs=1)
+    mx.strips["out0"].fader.slider.setValue(40)
+    _, lo, hi, _ = FUNC_RANGES["Master"]
+    assert func_value(e, "Master") == pytest.approx(lo + (hi - lo) * 0.4, abs=(hi - lo) * 0.02)
+    # a lista de trilhas e a aba da trilha acompanham
+    win.tabs.setCurrentWidget(win.pages["guitar"])                 # a aba da trilha mostra o mesmo ao abrir
+    app.processEvents()
+    assert win.pages["guitar"].track_knobs["input_gain"].value() == pytest.approx(6.0)
+
+
+def test_mixer_mutes(win, app):
+    e = win.engine
+    mx = win.palco.mixer
+    mx.strips["bass"].mute.click()
+    assert e.tracks["bass"].values["track"]["mute"] is True and mx.strips["bass"].value.text() == "MUDO"
+    mx.strips["bass"].mute.click()
+    assert e.tracks["bass"].values["track"]["mute"] is False
+    mx.strips["pad"].mute.click()
+    assert "Volume pad contínuo" in win.inst.mutes
+    mx.strips["pad"].mute.click()
+    mx.strips["out0"].mute.click()
+    assert e.muted
+    mx.strips["out0"].mute.click()
+    assert not e.muted
+
+
+def test_gear_maps_the_interface_input_of_each_track(win, app):
+    e = win.engine
+    mx = win.palco.mixer
+    win.palco.tracks.hardware_inputs = lambda: 2
+    mx.map_input("bass", 1)
+    assert e.input_channel["bass"] == 1 and e.tracks["bass"].values["track"]["on"]
+    assert mx.strips["bass"].where.text() == "Entrada 2"
+    assert win.palco.tracks.role_of(1) == "bass"
+    mx.map_input("guitar", 0)
+    assert e.input_channel["guitar"] == 0 and mx.strips["guitar"].where.text() == "Entrada 1"
+    mx.map_input("vocal", INPUT_SUM)
+    assert e.input_channel["vocal"] == INPUT_SUM and mx.strips["vocal"].where.text() == "Entr. 1+2"
+    mx.map_input("vocal", None)
+    assert not e.tracks["vocal"].values["track"]["on"] and mx.strips["vocal"].where.text() == "desligada"
+    assert not mx.strips["vocal"].fader.isEnabled()
+
+
+def test_gear_menus_list_the_inputs_and_outputs(win, app):
+    from PySide6.QtWidgets import QMenu
+    mx = win.palco.mixer
+    win.palco.tracks.hardware_inputs = lambda: 2
+    m = QMenu()
+    mx._input_menu(m, "guitar")
+    texts = [a.text() for a in m.actions() if a.text()]
+    assert "Entrada 1" in texts and "Entrada 2" in texts and any("1+2" in t for t in texts)
+    assert any(t.startswith("Desligada") for t in texts)
+    mx.output_pairs = lambda: 2
+    mx.refresh()
+    m = QMenu()
+    mx._output_menu(m, 0)
+    texts = [a.text() for a in m.actions() if a.text()]
+    assert "Master (a mixagem toda)" in texts and "Forte" in texts
+    nada = next(a for a in m.actions() if a.text() == "Nada")
+    assert not nada.isEnabled()                       # o Master sempre sai em algum par
+
+
+def test_gear_routes_master_and_click_to_output_pairs(win, app):
+    e = win.engine
+    mx = win.palco.mixer
+    mx.output_pairs = lambda: 2
+    mx.refresh()
+    mx.map_output(1, "click")
+    assert e.config.click_offset == 2 and mx.strips["out1"].where.text() == "click"
+    mx.strips["out1"].fader.slider.setValue(30)
+    assert e.metronome.volume == pytest.approx(0.3)
+    mx.map_output(1, "master")                        # o Master vai para 3-4: o click passa a sair junto
+    assert e.config.output_offset == 2 and e.config.click_offset == -1
+    assert mx.strips["out1"].where.text() == "Master" and mx.strips["out0"].where.text() == "nada"
+    mx.map_output(0, "master")
+    mx.map_output(1, "click")
+    mx.map_output(1, None)
+    assert e.config.click_offset == -2 and e.config.output_offset == 0
+
+
+def test_mixer_meters_follow_the_audio(win, app):
+    p = win.palco
+    mx = p.mixer
+    win.track_pages["bass"].last_meters = (0.5, 0.8)
+    p.update_meters({"master": 0.7}, {"pad": (0.1, 0.6), "drums": (0.0, 0.0)}, [0.4], (0.5, 0.0, 0.7))
+    assert mx.strips["bass"].fader.meter.level > 0.8 and mx.strips["pad"].fader.meter.level > 0.8
+    assert mx.strips["out0"].fader.meter.level > 0.8 and mx.strips["drums"].fader.meter.level == 0.0
+
+
+def test_bottom_bar_open_hides_tracks_and_rta_but_keeps_the_mixer(win, app):
+    p = win.palco
+    win.dock.set_collapsed(False)
+    app.processEvents()
+    assert not p.middle.isVisible() and p.mixer.isVisible() and p.drums.isVisible()
+    win.dock.set_collapsed(True)
+    app.processEvents()
+    assert p.middle.isVisible() and p.tracks.isVisible() and p.mixer.isVisible()

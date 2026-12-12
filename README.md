@@ -12,6 +12,14 @@ não tem certificado pago). Depois de instalado, o AmpSim se atualiza sozinho.
 
 > 🐧📱 **Em breve:** versão para **Linux** e para **smartphone**.
 
+### ✨ Novidades da versão 1.9.1
+
+- 🎚️ **Mesa na aba Palco**: faders verticais para **Guitarra, Baixo, Vocal, Pad e Pads**, com **Ganho**, **Comp**,
+  **FX**, mudo e medidor em cada um, e depois **uma faixa por par de saídas da interface**.
+- ⚙️ **Qual entrada é qual**: a engrenagem de cada trilha escolhe a **entrada da interface** que ela ouve (Entrada 1,
+  2…, 1+2 ou desligada); a das saídas escolhe o que sai ali (**Master** ou só o **click** para o fone).
+- ⚡ A aba Palco ficou mais leve para desenhar (as faixas com o som passando gastam menos tempo da tela).
+
 ### ✨ Novidades da versão 1.9
 
 - 🎤 **Aba Palco (F5)**: para quem toca **guitarra ou baixo e dispara pads e pad contínuo** pelo controlador, tudo numa
@@ -413,13 +421,16 @@ saindo pela mesma interface. Abra em **Palco** (ou **F5**) e escolha **Guitarra*
 |---|---|
 | **Instrumento** | liga/desliga, **Afinador**, os pedais (liga/desliga) e os knobs do amp (Gain, Graves, Médios, Agudos) da guitarra ou do baixo; **Aba completa** abre o resto. À direita, o que a trilha está ouvindo e os medidores das **entradas da placa** com **CLIP** |
 | **Trilhas** | como no REAPER, de cima para baixo: **uma trilha por entrada da interface** (Guitar Link: 1; Q-12: 2) com o instrumento plugado nela (**Guitarra/violão**, **Baixo**, **Vocal** ou nada), **Pad contínuo**, **Pads (bateria)** e **Master**. Cada uma: **M** (mudo), **S** (solo: só as trilhas em solo tocam), **FX** (plugins; no Pad contínuo e nos Pads também o EQ), volume, pan, medidor (barra fina = entrada, grossa = saída, vermelho = CLIP) e a faixa com o som dos últimos segundos. Clique numa trilha: os pedais dela aparecem em cima; duplo-clique: a aba completa |
-| **Pad contínuo** | os 12 tons (o mesmo tom de novo para, com fade), o timbre e os ajustes (EQ e ambiente) |
+| **Mesa** | embaixo, uma faixa com **fader vertical** e medidor para **Guitarra**, **Baixo**, **Vocal**, **Pad** e **Pads**, cada uma com **FX**, **M** (mudo) e, nas trilhas, **Ganho** e **Comp** (quanto comprimir; 0 = desligado). O **⚙** de cada trilha escolhe **qual entrada da interface** ela ouve (Entrada 1, 2…, **Entradas 1+2** ou desligada). Depois da linha, uma faixa por **par de saídas da interface** (Saída 1-2, 3-4…): o **⚙** escolhe o que sai ali (**Master** ou só o **click do metrônomo**, para o fone), e na faixa do Master ficam o **Comp** da saída, o caráter (**Suave / Pedal / Forte**, no ⚙) e o **FX** do Master |
+| **Pad contínuo** | os 12 tons (o mesmo tom de novo para, com fade), o timbre, os ajustes (EQ e ambiente) e **Teclas do controlador** |
 | **Pads** | os 8 pads (botão direito: trocar o som) e o conjunto de sons |
-| **Compressor da saída** | entrada, redução e saída ao vivo, o caráter (**Suave / Pedal / Forte**), **Quanto** comprimir (o mesmo fader **Comp.**) e **FX** (a janela completa) |
 | **RTA** | ao lado das trilhas: o Equalizador e o analisador da pista escolhida (de fábrica, o instrumento) |
 
 O preset da barra de cima (‹ ›) é o do instrumento escolhido. **Teclas do controlador** decide o que as teclas fazem
 (em qualquer aba): tocar o piano, escolher o tom do pad contínuo ou nada.
+
+**Picotando ou muitas falhas** (o número em vermelho na barra de cima)? Com **WASAPI** e buffer **128** o computador tem
+menos de 3 ms para cada pedaço de som: suba o buffer para **256** em **⚙ Áudio**, ou use **ASIO**.
 
 ### Interfaces USB simples (Guitar Link, mesinhas tipo Q-12)
 

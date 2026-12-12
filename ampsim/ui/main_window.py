@@ -433,7 +433,7 @@ class MainWindow(QMainWindow):
     def _dock_collapsed(self, on):
         name = self.current_page()
         self._dock_by_page[name] = on
-        if name not in ("pads", "palco"):
+        if name != "pads":
             self.pages[name].set_compact(not on)
 
     # ------------------------------------------------------------------ afinador

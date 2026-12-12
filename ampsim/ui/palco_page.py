@@ -13,12 +13,15 @@ pela mesma interface USB simples (Guitar Link, mesinhas tipo Q-12):
 Nada aqui tem estado próprio: tudo lê e muda os mesmos dados das outras abas (trilhas, Instruments, motor), então o
 que muda aqui muda lá, no celular e no controlador. O preset da barra de cima é o do instrumento escolhido.
 """
+import dataclasses
 import math
 import time
 from collections import deque
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath
+import numpy as np
+
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
     QRadioButton, QScrollArea, QSizePolicy, QSlider, QVBoxLayout, QWidget,
@@ -33,7 +36,7 @@ from .icons import icon
 from .pad_piano import CONT_SHORT, FLATS, cont_key_style
 from .recorder import pad_label
 from .theme import ACCENT, C
-from .widgets import Knob, Meter, ToggleSwitch
+from .widgets import KNOB_SIZES, Knob, Meter, ToggleSwitch
 
 INSTRUMENTS = (("guitar", "Guitarra"), ("bass", "Baixo"))
 # pedais da trilha na linha de liga/desliga (na ordem do som), com o nome curto
@@ -257,96 +260,6 @@ class DrumPadsBox(QWidget):
             b.setToolTip(f"Pad {i + 1}: {inst.pad_sounds[i]}\nClique: tocar · botão direito: trocar o som")
 
 
-# ====================================================================== compressor ao vivo
-class CompBox(QWidget):
-    """O compressor da saída à vista: entrada, redução e saída ao vivo, o caráter e a janela completa."""
-
-    def __init__(self, win):
-        super().__init__()
-        from .fx_windows import _GrBar
-        self.win = win
-        self.engine = win.engine
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(4)
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(6)
-        grid.setVerticalSpacing(4)
-        self.m_in = Meter(horizontal=True)
-        self.m_in.setFixedSize(150, 8)
-        self.gr = _GrBar("Quanto o compressor está segurando nos picos (a mesma escala do fader Comp.)", 14, 150)
-        self.m_out = Meter(horizontal=True)
-        self.m_out.setFixedSize(150, 8)
-        for r, (text, w) in enumerate((("Entrada", self.m_in), ("Redução", self.gr), ("Saída", self.m_out))):
-            grid.addWidget(_small(text), r, 0)
-            grid.addWidget(w, r, 1)
-        lay.addLayout(grid)
-        row = QHBoxLayout()
-        row.setSpacing(3)
-        self.presets = QButtonGroup(self)
-        self.presets.setExclusive(True)
-        for name in outcomp.PRESETS:
-            b = _chip(name.replace("Segurar o pedal", "Pedal"), f"Caráter do compressor: {name}")
-            b.setProperty("preset", name)
-            b.clicked.connect(lambda *_, n=name: self._preset(n))
-            self.presets.addButton(b)
-            row.addWidget(b)
-        lay.addLayout(row)
-        row = QHBoxLayout()
-        row.setSpacing(4)
-        row.addWidget(_small("Quanto"))
-        self.amount = QSlider(Qt.Horizontal)
-        self.amount.setRange(0, 100)
-        self.amount.setFocusPolicy(Qt.NoFocus)
-        self.amount.setToolTip("Quanto comprimir: o mesmo fader Comp. da mesa (0 = desligado)")
-        self.amount.valueChanged.connect(self._amount)
-        row.addWidget(self.amount, 1)
-        self.state = _small("")
-        self.state.setFixedWidth(34)
-        row.addWidget(self.state)
-        from .plugin_slot import FxButton
-        from . import fx_windows as FW
-        self.fx = FxButton(lambda: None, lambda: win.open_effect("comp"), state_fn=lambda: FW.comp_fx_state(win.engine))
-        self.fx.setObjectName("desk_fx")
-        self.fx.setFixedSize(30, 22)
-        self.fx.setToolTip("Compressor da saída: limiar, razão, ataque, release, joelho e presets")
-        row.addWidget(self.fx)
-        lay.addLayout(row)
-        self._updating = False
-
-    def _amount(self, v):
-        if self._updating:
-            return
-        _, lo, hi, _ = FUNC_RANGES["Compressor"]
-        set_func(self.engine, "Compressor", lo + (hi - lo) * v / 100)
-        self.win.dock.refresh_levels()
-        self.refresh()
-        tracks = getattr(self.win.palco, "tracks", None)
-        if tracks is not None:
-            tracks.refresh()
-
-    def _preset(self, name):
-        self.engine.set_comp_settings(outcomp.PRESETS[name])
-        self.win.sync_effect_windows()
-        self.refresh()
-
-    def refresh(self):
-        cur = outcomp.preset_name(self.engine.comp_settings)
-        for b in self.presets.buttons():
-            b.setChecked(b.property("preset") == cur)
-        amount = int(self.engine.instruments.levels.get("comp", 0))
-        self._updating = True
-        self.amount.setValue(amount)
-        self._updating = False
-        self.state.setText(f"{amount}%" if amount else "desl.")
-        self.fx.sync()
-
-    def push(self, pin, gr, pout):
-        self.m_in.push(pin)
-        self.gr.push(gr)
-        self.m_out.push(pout)
-
-
 # ====================================================================== trilhas (como no REAPER)
 # Em cima, uma trilha por entrada da interface (Guitar Link: 1; mesinha Q-12: 2…), cada uma com o instrumento que
 # está plugado nela; embaixo o Pad contínuo, os Pads (bateria) e o Master. Cada trilha tem o painel à esquerda (nome,
@@ -438,17 +351,16 @@ class Lane(QWidget):
         if self.dim:
             c = QColor("#3a4659")
         c.setAlpha(170)
-        path = QPainterPath()
-        step = w / (n - 1)
-        pts = [(i * step, v) for i, v in enumerate(self.hist)]
-        path.moveTo(0, mid)
-        for x, v in pts:
-            path.lineTo(x, mid - v * (mid - 2))
-        for x, v in reversed(pts):
-            path.lineTo(x, mid + v * (mid - 2))
-        path.closeSubpath()
-        qp.setRenderHint(QPainter.Antialiasing, True)
-        qp.fillPath(path, c)
+        # uma barra a cada 3 px (o pico do trecho): poucas chamadas por quadro, para a tela não tirar tempo do áudio
+        cols = max(2, min(n, w // 3))
+        v = np.fromiter(self.hist, dtype=float, count=n)
+        v = v[n - (n // cols) * cols:].reshape(cols, -1).max(axis=1) * (mid - 2)
+        bw = w / cols
+        qp.setPen(Qt.NoPen)
+        qp.setBrush(c)
+        for i in np.nonzero(v >= 0.5)[0]:
+            hh = float(v[i])
+            qp.drawRect(QRectF(i * bw, mid - hh, max(1.0, bw - 1.0), 2 * hh))
 
 
 class TrackMeters(QWidget):
@@ -970,6 +882,475 @@ def bus_fx_state(win, bus):
     return f"{name}: EQ {'ligado' if eq_on else 'desligado'} · plugins: {text}\nClique: EQ e plugins do canal", st
 
 
+# ====================================================================== mesa (faders)
+# Embaixo, como uma mesa: uma faixa por trilha (Guitarra, Baixo, Vocal, Pad contínuo, Pads) com ⚙ (qual entrada da
+# interface ela ouve), FX, Ganho, Comp, o fader e o medidor; depois as saídas da interface, um par estéreo por faixa
+# (⚙: o que sai ali, Master ou o click do metrônomo). Nada novo no som: os mesmos ajustes das abas e da barra de baixo.
+STRIP_W = 70
+MAX_OUT_PAIRS = 4
+STRIP_TRACKS = (("guitar", "Guitarra"), ("bass", "Baixo"), ("vocal", "Vocal"))
+STRIP_BUSES = (("pad", "Pad", "#3fb6c9"), ("drums", "Pads", "#e2685e"))
+COMP_PARAM = None                     # criado ao usar
+
+
+def _comp_param():
+    global COMP_PARAM
+    if COMP_PARAM is None:
+        from ..dsp.params import Param
+        COMP_PARAM = Param("comp", "Comp", 0, 100, 0, "%")
+    return COMP_PARAM
+
+
+def comp_amount(track, name):
+    """Quanto o compressor da trilha comprime, de 0 (desligado) a 100: a Vocal tem "Quantidade"; Guitarra e Baixo,
+    o Limiar do pedal Compressor (0 dB a -50 dB)."""
+    c = track.values["comp"]
+    if not c.get("on"):
+        return 0.0
+    if name == "vocal":
+        return float(c["amount"])
+    return float(min(max(-c["threshold"] * 2.0, 0.0), 100.0))
+
+
+def set_comp_amount(track, name, v):
+    v = float(min(max(v, 0.0), 100.0))
+    if v <= 0.0:
+        track.set_on("comp", False)
+        return
+    if name == "vocal":
+        track.set_param("comp", "amount", v)
+    else:
+        track.set_param("comp", "threshold", -v / 2.0)
+    track.set_on("comp", True)
+
+
+class _Fader(QWidget):
+    """Fader vertical com o medidor ao lado."""
+
+    def __init__(self, tip):
+        super().__init__()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(3)
+        lay.addStretch(1)
+        self.slider = QSlider(Qt.Vertical)
+        self.slider.setRange(0, 100)
+        self.slider.setFocusPolicy(Qt.NoFocus)
+        self.slider.setToolTip(tip)
+        self.slider.setMinimumHeight(70)
+        lay.addWidget(self.slider)
+        self.meter = Meter()
+        self.meter.setMinimumHeight(70)
+        self.meter.setFixedWidth(8)
+        lay.addWidget(self.meter)
+        lay.addStretch(1)
+
+
+class Strip(QFrame):
+    """Uma faixa da mesa. kind: "track" (guitar/bass/vocal), "bus" (pad/drums) ou "out" (par de saída)."""
+
+    def __init__(self, mixer, kind, key, title, color):
+        super().__init__()
+        from .plugin_slot import FxButton
+        self.mixer, self.kind, self.key = mixer, kind, key
+        self.setObjectName("strip")
+        self.setFixedWidth(STRIP_W)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(3, 0, 3, 3)
+        lay.setSpacing(2)
+        self.bar = QFrame()
+        self.bar.setFixedHeight(4)
+        lay.addWidget(self.bar)
+        self.name = QLabel(title)
+        self.name.setAlignment(Qt.AlignCenter)
+        self.name.setStyleSheet("font-weight: 700; font-size: 8.5pt;")
+        lay.addWidget(self.name)
+        self.where = _small("")
+        self.where.setAlignment(Qt.AlignCenter)
+        self.where.setStyleSheet(f"color: {C['dim']}; font-size: 7.5pt;")
+        lay.addWidget(self.where)
+        top = QHBoxLayout()
+        top.setSpacing(2)
+        self.gear = None
+        if kind in ("track", "out"):
+            self.gear = QPushButton()
+            self.gear.setIcon(icon("gear", C["text"], 13))
+            self.gear.setFixedSize(26, 22)
+            self.gear.setFocusPolicy(Qt.NoFocus)
+            self.gear.setToolTip("Qual entrada da interface esta faixa ouve" if kind == "track"
+                                 else "O que sai neste par de saídas da interface")
+            self.gear.clicked.connect(lambda *_: mixer.gear_menu(self))
+            top.addWidget(self.gear)
+        self.fx = None
+        target = mixer.fx_target(kind, key)
+        if target is not None:
+            chain, open_fn, state_fn = target
+            self.fx = FxButton(chain, open_fn, state_fn=state_fn)
+            self.fx.setObjectName("desk_fx")
+            self.fx.setFixedSize(30, 22)
+            top.addWidget(self.fx)
+        if self.gear is None or self.fx is None:
+            top.addStretch(1)
+        lay.addLayout(top)
+        knobs = QHBoxLayout()
+        knobs.setSpacing(0)
+        self.gain = self.comp = None
+        gp = mixer.gain_param(kind, key)
+        if gp is not None:
+            self.gain = Knob(dataclasses.replace(gp, label="Ganho", unit=""), ACCENT, size="strip")
+            self.gain.setToolTip("Ganho de entrada da trilha, em dB (o mesmo knob Entrada da aba)")
+            self.gain.valueChanged.connect(lambda v: mixer.set_gain(self, v))
+            knobs.addWidget(self.gain)
+        if mixer.has_comp(kind, key):
+            self.comp = Knob(_comp_param(), ACCENT, size="strip")
+            self.comp.setToolTip("Quanto comprimir (0 = compressor desligado). Na Guitarra e no Baixo é o Limiar do "
+                                 "pedal Compressor;\nna Vocal, a Quantidade do Compressor vocal; na saída, o fader "
+                                 "Comp. da mesa.")
+            self.comp.valueChanged.connect(lambda v: mixer.set_comp(self, v))
+            knobs.addWidget(self.comp)
+        if self.gain is None and self.comp is None:
+            spacer = QWidget()
+            spacer.setFixedHeight(KNOB_SIZES["strip"][1])
+            knobs.addWidget(spacer)
+        lay.addLayout(knobs)
+        self.fader = _Fader("Volume")
+        self.fader.slider.valueChanged.connect(lambda v: mixer.set_volume(self, v))
+        lay.addWidget(self.fader, 1)
+        self.value = _small("")
+        self.value.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.value)
+        self.mute = None
+        if True:
+            self.mute = _tiny("M", "Mudo (o volume fica onde está)" if kind != "out"
+                              else "Mudo geral da saída principal (Alt+Espaço)", w=STRIP_W - 8)
+            self.mute.clicked.connect(lambda on: mixer.set_mute(self, on))
+            lay.addWidget(self.mute)
+        self.set_color(color)
+
+    def set_color(self, color):
+        self.bar.setStyleSheet(f"background: {color}; border-radius: 2px;")
+
+
+class Mixer(QWidget):
+    """A mesa: faixas das trilhas e, depois de um separador, as saídas da interface."""
+
+    def __init__(self, page):
+        super().__init__()
+        self.page = page
+        self.win = page.win
+        self.engine = page.engine
+        self.inst = page.inst
+        self._updating = False
+        self.lay = QHBoxLayout(self)
+        self.lay.setContentsMargins(0, 0, 0, 0)
+        self.lay.setSpacing(4)
+        self.strips = {}
+        for name, title in STRIP_TRACKS:
+            self._add(Strip(self, "track", name, title, ROLE_COLORS[name]), name)
+        for bus, title, color in STRIP_BUSES:
+            self._add(Strip(self, "bus", bus, title, color), bus)
+        sep = QFrame()
+        sep.setObjectName("sep")
+        self.lay.addWidget(sep)
+        self.outs_box = QHBoxLayout()
+        self.outs_box.setSpacing(4)
+        self.lay.addLayout(self.outs_box)
+        self.lay.addStretch(1)
+        self.n_pairs = 0
+        self._build_outs(self.output_pairs())
+
+    def _add(self, strip, key):
+        self.strips[key] = strip
+        self.lay.addWidget(strip)
+
+    # ------------------------------------------------------------------ saídas da interface
+    def output_pairs(self):
+        """Quantos pares estéreo de saída a interface tem (no máximo MAX_OUT_PAIRS)."""
+        e = self.engine
+        n = 2
+        if e.config.output_device:
+            from ..audio import devices as dev
+            try:
+                d = dev.find_device(e.config.hostapi, e.config.output_device, "output")
+            except Exception:  # noqa: BLE001 - lista de aparelhos indisponível: fica com um par
+                d = None
+            if d is not None and d.max_out:
+                n = d.max_out
+        return max(1, min(n // 2, MAX_OUT_PAIRS))
+
+    def _build_outs(self, n):
+        for k in range(self.n_pairs):
+            s = self.strips.pop(f"out{k}")
+            s.setParent(None)
+            s.deleteLater()
+        self.n_pairs = n
+        for k in range(n):
+            s = Strip(self, "out", k, f"Saída {2 * k + 1}-{2 * k + 2}", C["dim"])
+            self.strips[f"out{k}"] = s
+            self.outs_box.addWidget(s)
+
+    def out_role(self, k):
+        """O que sai no par k: "master", "click" ou None."""
+        cfg = self.engine.config
+        main = cfg.output_offset // 2 if cfg.output_offset < 2 * self.n_pairs else 0
+        if k == main:
+            return "master"
+        if cfg.click_offset >= 0 and cfg.click_offset // 2 == k:
+            return "click"
+        return None
+
+    # ------------------------------------------------------------------ o que cada faixa controla
+    def fx_target(self, kind, key):
+        """(cadeia, abrir, estado) do botão FX, ou None (par de saída sem o Master)."""
+        win, e = self.win, self.engine
+        if kind == "track":
+            if key == "vocal":
+                return (lambda: e.tracks["vocal"].fx_chain), (lambda: win.open_effect("vocal")), None
+            return (lambda k=key: e.tracks[k].fx_chain), (lambda k=key: win.open_fx("track", k)), None
+        if kind == "bus":
+            return (lambda b=key: e.bus_chains[b]), (lambda b=key: win.open_bus_fx(b)), \
+                (lambda b=key: bus_fx_state(win, b))
+        return (lambda: e.master_chain), (lambda: win.open_master_plugin()), None     # ligado só no par do Master
+
+    def gain_param(self, kind, key):
+        if kind != "track":
+            return None
+        from ..dsp.vocal import VOCAL_TRACK_PARAMS
+        params = VOCAL_TRACK_PARAMS if key == "vocal" else TRACK_PARAMS
+        return next(p for p in params if p.key == "input_gain")
+
+    def has_comp(self, kind, key):
+        return kind in ("track", "out")
+
+    # ------------------------------------------------------------------ mexer
+    def _track(self, strip):
+        return self.engine.tracks[strip.key]
+
+    def set_gain(self, strip, v):
+        if not self._updating:
+            self._track(strip).set_param("track", "input_gain", v)
+            self.win.refresh_track(strip.key)
+
+    def set_comp(self, strip, v):
+        if self._updating:
+            return
+        if strip.kind == "track":
+            set_comp_amount(self._track(strip), strip.key, v)
+            self.win.refresh_track(strip.key)
+        else:
+            _, lo, hi, _ = FUNC_RANGES["Compressor"]
+            set_func(self.engine, "Compressor", lo + (hi - lo) * v / 100)
+            self.win.dock.refresh_levels()
+        self.page.refresh()
+
+    def set_volume(self, strip, v):
+        if self._updating:
+            return
+        e = self.engine
+        if strip.kind == "track":
+            lo, hi = VOL_RANGE
+            self._track(strip).set_param("track", "volume", lo + (hi - lo) * v / 100)
+            self.win.refresh_track(strip.key)
+        elif strip.kind == "bus" or self.out_role(strip.key) == "master":
+            func = FUNC_OF[strip.key] if strip.kind == "bus" else "Master"
+            _, lo, hi, _ = FUNC_RANGES[func]
+            set_func(e, func, lo + (hi - lo) * v / 100)
+            self.win.pad_view.refresh_values()
+        elif self.out_role(strip.key) == "click":
+            e.metronome.volume = v / 100.0
+        self.win.dock.refresh_levels()
+        self.page.tracks.refresh()
+        self.refresh()
+
+    def set_mute(self, strip, on):
+        if strip.kind == "track":
+            t = self._track(strip)
+            if strip.key == "vocal":
+                t.set_switch("mute", bool(on))
+            else:
+                t.set_param("track", "mute", bool(on))
+            self.win.refresh_track(strip.key)
+        elif strip.kind == "bus":
+            self.inst.set_mute(FUNC_OF[strip.key], bool(on))
+            self.win.pad_view.refresh_values()
+        else:
+            self.win.toggle_mute_all(bool(on))          # a saída principal: o mute geral (Alt+Espaço)
+        self.win.dock.refresh_levels()
+        self.page.tracks.refresh()
+        self.refresh()
+
+    # ------------------------------------------------------------------ ⚙
+    def gear_menu(self, strip):
+        from PySide6.QtWidgets import QMenu
+        m = QMenu(self)
+        if strip.kind == "track":
+            self._input_menu(m, strip.key)
+        else:
+            self._output_menu(m, strip.key)
+        m.exec(strip.gear.mapToGlobal(strip.gear.rect().bottomLeft()))
+
+    def _input_menu(self, m, name):
+        e = self.engine
+        n = self.page.tracks.hardware_inputs()
+        on = bool(e.tracks[name].values["track"]["on"])
+        cur = e.input_channel[name]
+        m.addSection(f"{dict(STRIP_TRACKS)[name]}: qual entrada da interface")
+        for i in range(n):
+            a = m.addAction(f"Entrada {i + 1}", lambda i=i: self.map_input(name, i))
+            a.setCheckable(True)
+            a.setChecked(on and cur == i)
+        if n >= 2:
+            a = m.addAction("Entradas 1+2 (média, mesinha com pan no meio)", lambda: self.map_input(name, INPUT_SUM))
+            a.setCheckable(True)
+            a.setChecked(on and cur == INPUT_SUM)
+        m.addSeparator()
+        a = m.addAction("Desligada (não ouve nenhuma entrada)", lambda: self.map_input(name, None))
+        a.setCheckable(True)
+        a.setChecked(not on)
+        if not e.config.input_device:
+            m.addSeparator()
+            m.addAction("Escolher a placa de entrada em ⚙ Áudio…", self.win.open_audio_dialog)
+
+    def map_input(self, name, ch):
+        """A faixa `name` passa a ouvir a entrada `ch` da interface (None: desliga a trilha)."""
+        tl = self.page.tracks
+        if ch is None:
+            tl._set_on(name, False)
+        elif ch == INPUT_SUM:
+            self.engine.input_channel[name] = INPUT_SUM
+            tl._set_on(name, True)
+            if self.engine.running and self.engine.n_in < 2:
+                self.win._start_audio()
+        else:
+            tl.set_role(ch, name)
+        self.win.refresh_track(name)
+        self.page.refresh()
+
+    def _output_menu(self, m, k):
+        role = self.out_role(k)
+        m.addSection(f"Saída {2 * k + 1}-{2 * k + 2}: o que sai aqui")
+        a = m.addAction("Master (a mixagem toda)", lambda: self.map_output(k, "master"))
+        a.setCheckable(True)
+        a.setChecked(role == "master")
+        a = m.addAction("Click do metrônomo (só o click, para o fone)", lambda: self.map_output(k, "click"))
+        a.setCheckable(True)
+        a.setChecked(role == "click")
+        a.setEnabled(role != "master")
+        a = m.addAction("Nada", lambda: self.map_output(k, None))
+        a.setCheckable(True)
+        a.setChecked(role is None)
+        a.setEnabled(role != "master")             # o Master sempre sai em algum par
+        if role == "master":
+            m.addSection("Caráter do compressor da saída")
+            cur = outcomp.preset_name(self.engine.comp_settings)
+            for name in outcomp.PRESETS:
+                a = m.addAction(name, lambda n=name: self.set_comp_preset(n))
+                a.setCheckable(True)
+                a.setChecked(name == cur)
+        m.addSeparator()
+        m.addAction("Compressor da saída (ajuste completo)…", lambda: self.win.open_effect("comp"))
+        m.addAction("Placa de som e saídas em ⚙ Áudio…", self.win.open_audio_dialog)
+
+    def set_comp_preset(self, name):
+        self.engine.set_comp_settings(outcomp.PRESETS[name])
+        self.win.sync_effect_windows()
+        self.refresh()
+
+    def map_output(self, k, role):
+        """Muda o que sai no par k e reabre o áudio (a placa é aberta com os canais escolhidos)."""
+        cfg = self.engine.config
+        if role == "master":
+            if cfg.click_offset == 2 * k:
+                cfg.click_offset = -1                # o click estava aqui: vai junto com a principal
+            cfg.output_offset = 2 * k
+        elif role == "click":
+            cfg.click_offset = 2 * k
+        elif self.out_role(k) == "click":
+            cfg.click_offset = -2
+        if self.engine.running:
+            self.win._start_audio()
+        self.refresh()
+
+    # ------------------------------------------------------------------ mostrar
+    def refresh(self):
+        n = self.output_pairs()
+        if n != self.n_pairs:
+            self._build_outs(n)
+        e = self.engine
+        self._updating = True
+        try:
+            for s in self.strips.values():
+                key = s.key
+                if s.kind == "track":
+                    t = e.tracks[key]
+                    tv = t.values["track"]
+                    on = bool(tv["on"])
+                    lo, hi = VOL_RANGE
+                    s.fader.slider.setValue(round((tv["volume"] - lo) / (hi - lo) * 100))
+                    s.gain.setValue(tv["input_gain"])
+                    s.comp.setValue(comp_amount(t, key))
+                    muted = bool(tv.get("mute"))
+                    s.value.setText("MUDO" if muted else f"{tv['volume']:+.1f} dB")
+                    s.where.setText(self._where(key) if on else "desligada")
+                    for w in (s.fader, s.gain, s.comp, s.fx, s.mute):
+                        w.setEnabled(on)
+                elif s.kind == "bus":
+                    func = FUNC_OF[key]
+                    _, lo, hi, _ = FUNC_RANGES[func]
+                    v = round((func_value(e, func) - lo) / (hi - lo) * 100)
+                    s.fader.slider.setValue(v)
+                    muted = func in self.inst.mutes
+                    s.value.setText("MUDO" if muted else f"{v}%")
+                    if key == "pad":
+                        s.where.setText(f"contínuo · {self.inst.cont_key}" if self.inst.cont_key else "contínuo")
+                    else:
+                        s.where.setText("bateria")
+                else:
+                    role = self.out_role(key)
+                    muted = role == "master" and e.muted
+                    if role == "master":
+                        _, lo, hi, _ = FUNC_RANGES["Master"]
+                        v = round((func_value(e, "Master") - lo) / (hi - lo) * 100)
+                        s.value.setText("MUDO" if muted else f"{v}%")
+                        s.where.setText("Master")
+                    elif role == "click":
+                        v = round(e.metronome.volume * 100)
+                        s.value.setText(f"{v}%")
+                        s.where.setText("click")
+                    else:
+                        v = 0
+                        s.value.setText("")
+                        s.where.setText("nada")
+                    s.fader.slider.setValue(v)
+                    s.fader.setEnabled(role is not None)
+                    if s.comp is not None:
+                        s.comp.setValue(float(self.inst.levels.get("comp", 0)))
+                        s.comp.setEnabled(role == "master")
+                    if s.fx is not None:
+                        s.fx.setEnabled(role == "master")
+                    s.mute.setEnabled(role == "master")
+                if s.mute is not None:
+                    s.mute.setChecked(muted)
+                    s.mute.setStyleSheet(MUTE_ON if muted else MUTE_OFF)
+                if s.fx is not None:
+                    s.fx.sync()
+        finally:
+            self._updating = False
+
+    def _where(self, name):
+        ch = self.engine.input_channel[name]
+        return "Entr. 1+2" if ch == INPUT_SUM else f"Entrada {ch + 1}"
+
+    def push(self, buses, master_out, track_meters):
+        for s in self.strips.values():
+            if s.kind == "track":
+                s.fader.meter.push(track_meters.get(s.key, (0.0, 0.0))[1])
+            elif s.kind == "bus":
+                s.fader.meter.push(buses.get(s.key, (0.0, 0.0))[1])
+            else:
+                s.fader.meter.push(master_out if self.out_role(s.key) == "master" else 0.0)
+
+
 # ====================================================================== a aba
 class PalcoPage(QWidget):
     def __init__(self, win):
@@ -1020,25 +1401,29 @@ class PalcoPage(QWidget):
         self.rta.graph.setMinimumHeight(110)
         lay.addWidget(self.rta, 1)
         row.addWidget(card, 2)
-        root.addLayout(row, 1)
-        # embaixo, o que se toca com o controlador: pad contínuo, pads e o compressor da saída
+        self.middle = QWidget()                 # some com a barra de baixo aberta (set_compact)
+        self.middle.setLayout(row)
+        row.setContentsMargins(0, 0, 0, 0)
+        root.addWidget(self.middle, 1)
+        # embaixo: a mesa (faders de cada trilha e das saídas) e o que se toca com o controlador
         row = QHBoxLayout()
         row.setSpacing(6)
+        card, lay = _card("Mesa", "Uma faixa por trilha e, depois da linha, uma por par de saídas da interface. "
+                                  "⚙: qual entrada a trilha ouve (ou o que sai naquele par) · FX: efeitos e plugins · "
+                                  "Ganho, Comp, volume e M (mudo)")
+        self.mixer = Mixer(self)
+        lay.addWidget(self.mixer, 1)
+        row.addWidget(card, 0)
         card, lay = _card("Pad contínuo", "Clique num tom para tocar; o mesmo tom de novo para (com fade)")
         self.cont = ContPadBox(win)
         lay.addWidget(self.cont)
+        lay.addWidget(self._keys_mode_box())
         lay.addStretch(1)
         row.addWidget(card, 0)
         card, lay = _card("Pads")
         self.drums = DrumPadsBox(win)
         lay.addWidget(self.drums, 1)
         row.addWidget(card, 1)
-        card, lay = _card("Compressor da saída", "O mesmo do fader Comp.: age na mixagem antes do Master")
-        self.comp = CompBox(win)
-        lay.addWidget(self.comp)
-        lay.addWidget(self._keys_mode_box())
-        lay.addStretch(1)
-        row.addWidget(card, 0)
         root.addLayout(row)
         self._building = False
         self.set_instrument("bass")
@@ -1220,7 +1605,7 @@ class PalcoPage(QWidget):
         self.sync_preset()
         self.refresh_sounds()
         self.tracks.refresh()
-        self.comp.refresh()
+        self.mixer.refresh()
 
     def refresh_input_text(self):
         e = self.engine
@@ -1248,11 +1633,16 @@ class PalcoPage(QWidget):
         tm = {name: getattr(w.track_pages[name], "last_meters", (0.0, 0.0)) for name in ("guitar", "bass", "vocal")}
         self.tracks.push(m, inputs, tm)
         self.inputs.push(inputs)
-        self.comp.push(*comp)
+        self.mixer.push(m, peaks.get("master", 0.0), tm)
 
     def showEvent(self, e):
         super().showEvent(e)
         self.refresh()
+
+    def set_compact(self, on):
+        """Barra de baixo aberta: as Trilhas e o RTA saem da tela (a mesa, o pad contínuo e os pads ficam); fechando
+        a barra, eles voltam."""
+        self.middle.setVisible(not on)
 
     # ------------------------------------------------------------------ sessão
     def get_state(self):
