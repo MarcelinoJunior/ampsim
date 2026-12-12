@@ -12,6 +12,14 @@ não tem certificado pago). Depois de instalado, o AmpSim se atualiza sozinho.
 
 > 🐧📱 **Em breve:** versão para **Linux** e para **smartphone**.
 
+### ✨ Novidades da versão 1.9.2
+
+- 🔌 **Desativado** nos canais da Guitarra, do Baixo e do Vocal (**⚙ Áudio**): numa placa de uma entrada só, escolha
+  **Entrada 1** no instrumento plugado e **Desativado** nos outros. Escolher uma entrada numa trilha desativada liga a
+  trilha de novo.
+- 🔄 **Atualização sem ficar para trás**: além de conferir ao ligar o PC e ao abrir, o AmpSim aberto confere de novo a
+  cada 6 horas. Achou versão nova, baixa sozinho e mostra **Reiniciar para atualizar** na barra de cima.
+
 ### ✨ Novidades da versão 1.9.1
 
 - 🎚️ **Mesa na aba Palco**: faders verticais para **Guitarra, Baixo, Vocal, Pad e Pads**, com **Ganho**, **Comp**,

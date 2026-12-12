@@ -1134,8 +1134,12 @@ def test_right_click_pitch_on_drawing_chooses_function(win):
     assert win.dock.pitch_combo.currentText() == PITCH_FUNCS[2]
 
 
-def test_psr_knob_on_two_channels_is_one_knob(win):
+def test_psr_knob_on_two_channels_is_one_knob(win, monkeypatch):
     """PSR: cada knob chega nos canais 1 e 2 juntos; conta como um só (aprendizado e uso)."""
+    import ampsim.instruments as I
+    # a cópia do canal 2 chega em menos de 15 ms: o relógio fica parado, para o PC ocupado (bateria inteira
+    # rodando) não separar as duas mensagens
+    monkeypatch.setattr(I.time, "monotonic", lambda: 1000.0)
     inst, pv = win.inst, win.pad_view
     m = inst.mapping
     m["knobs"] = [[0, 74], [1, 74], [0, 71], [1, 71], None, None, None, None]     # como ficou no PSR
@@ -1769,3 +1773,78 @@ def test_vocal_scene_does_not_switch_the_microphone(win):
     v.set_switch("on", False)
     win.apply_scene(st)
     assert not v.on
+
+
+def _fake_card(monkeypatch, n_in):
+    global dev, AudioDialog
+    from ampsim.audio import devices as dev
+    from ampsim.ui.audio_dialog import AudioDialog
+    D = dev.Device
+    devs = {"ASIO": [D(1, "Placa", n_in, 2, 48000.0)]}
+    monkeypatch.setattr(dev, "hostapis", lambda: ["ASIO"])
+    monkeypatch.setattr(dev, "devices", lambda api, kind: [d for d in devs.get(api, [])
+                                                         if (d.max_out if kind == "output" else d.max_in)])
+    monkeypatch.setattr(dev, "supported_rates", lambda *a, **k: [48000])
+
+
+def test_channel_combos_offer_disabled_and_one_input_cards(win, monkeypatch):
+    """Placa de uma entrada (Guitar Link): Entrada 1 no instrumento plugado e Desativado nos outros."""
+    from ampsim.ui.audio_dialog import OFF
+    e = win.engine
+    _fake_card(monkeypatch, 1)
+    e.config = dev.AudioConfig(hostapi="ASIO", output_device="Placa", input_device="Placa", samplerate=48000)
+    dlg = AudioDialog(e, win)
+    for c in (dlg.g_ch, dlg.b_ch, dlg.v_ch):
+        assert [c.itemText(i) for i in range(c.count())] == ["Entrada 1", "Desativado"]
+    assert dlg.g_ch.currentData() == 0 and dlg.b_ch.currentData() == 0
+    assert dlg.v_ch.currentData() == OFF                       # o microfone começa desligado
+    assert "Desativado" in dlg.in_hint.text()
+    dlg.b_ch.setCurrentIndex(dlg.b_ch.findData(OFF))
+    cfg, channels = dlg.result_config()
+    assert channels == {"guitar": 0} and dlg.track_switches() == {"bass": False}
+    dlg.reject()
+
+
+def test_disabled_turns_the_track_off_and_an_input_turns_it_back_on(win, monkeypatch):
+    from ampsim.ui.audio_dialog import OFF, AudioDialog
+    e = win.engine
+    _fake_card(monkeypatch, 2)
+    e.config = dev.AudioConfig(hostapi="ASIO", output_device="Placa", input_device="Placa", samplerate=48000)
+    monkeypatch.setattr(win, "_start_audio", lambda: None)
+    picks = {"g_ch": OFF, "b_ch": 1, "v_ch": 0}
+
+    class Dlg(AudioDialog):
+        def exec(self):
+            for attr, val in picks.items():
+                c = getattr(self, attr)
+                c.setCurrentIndex(c.findData(val))
+            return True
+    monkeypatch.setattr("ampsim.ui.main_window.AudioDialog", Dlg)
+    win.open_audio_dialog()
+    assert not e.tracks["guitar"].values["track"]["on"]
+    assert e.tracks["bass"].values["track"]["on"] and e.input_channel["bass"] == 1
+    assert e.tracks["vocal"].values["track"]["on"] and e.input_channel["vocal"] == 0      # escolheu: liga o mic
+    picks.update(g_ch=0, v_ch=OFF)
+    win.open_audio_dialog()
+    assert e.tracks["guitar"].values["track"]["on"] and e.input_channel["guitar"] == 0
+    assert not e.tracks["vocal"].values["track"]["on"]
+    picks.update(v_ch=OFF)                                     # nada mudou: ninguém liga nem desliga
+    win.open_audio_dialog()
+    assert e.tracks["guitar"].values["track"]["on"] and not e.tracks["vocal"].values["track"]["on"]
+
+
+def test_open_program_checks_for_updates_again_every_few_hours(win, monkeypatch):
+    from ampsim.ui import main_window as MW
+    calls = []
+    monkeypatch.setattr(win, "check_updates", lambda manual=False: calls.append(manual))
+    win.auto_update = True
+    win._update_is_ready = False
+    win._periodic_update_check()
+    assert calls == [False]
+    win._update_is_ready = True                                # já baixou: só falta reiniciar
+    win._periodic_update_check()
+    win._update_is_ready = False
+    win.auto_update = False                                    # a pessoa desligou a atualização automática
+    win._periodic_update_check()
+    assert calls == [False]
+    assert MW.UPDATE_EVERY_MS == 6 * 3600 * 1000

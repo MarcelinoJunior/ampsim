@@ -8,6 +8,9 @@ from PySide6.QtWidgets import (
 from ..audio import devices as dev
 from ..audio.engine import INPUT_SUM
 
+OFF = -2                        # "Desativado": a trilha não ouve nenhuma entrada (fica desligada)
+TRACK_OF = {"g_ch": "guitar", "b_ch": "bass", "v_ch": "vocal"}
+
 NO_INPUT = "(nenhuma — só pads e teclas)"
 
 API_HINTS = {
@@ -57,7 +60,11 @@ class AudioDialog(QDialog):
         form.addRow("Canal do baixo:", self.b_ch)
         self.v_ch = QComboBox()
         self.v_ch.setToolTip("Entrada da placa onde o microfone está ligado (aba Vocal).\n"
-                             "A trilha Vocal só toca quando ligada na aba Vocal.")
+                             "Desativado: o microfone fica desligado.")
+        for c in (self.g_ch, self.b_ch):
+            c.setToolTip("Entrada da placa onde o instrumento está ligado.\n"
+                         "Desativado: a trilha fica desligada (placa com uma entrada só: deixe ativada só a trilha do "
+                         "instrumento plugado).")
         form.addRow("Canal do vocal (microfone):", self.v_ch)
 
         self.sr = QComboBox()
@@ -117,9 +124,13 @@ class AudioDialog(QDialog):
         self._in_changed()
         self._select(self.out_pair, cfg.output_offset, data=True)
         self._click_choices(cfg.click_offset)
-        self._select(self.g_ch, engine.input_channel["guitar"], data=True)
-        self._select(self.b_ch, engine.input_channel["bass"], data=True)
-        self._select(self.v_ch, engine.input_channel.get("vocal", 2), data=True)
+        self.was_on = {}
+        for attr, name in TRACK_OF.items():
+            t = getattr(engine, "tracks", {}).get(name)
+            on = bool(t.values["track"]["on"]) if t is not None else True
+            self.was_on[name] = on
+            ch = engine.input_channel.get(name, 2 if name == "vocal" else 0)
+            self._select(getattr(self, attr), ch if on else OFF, data=True)
         self._update_rates()
         self._update_latency()
         if suggest_output:
@@ -253,11 +264,13 @@ class AudioDialog(QDialog):
                 # instrumento chega nos dois lados (sem o pan, um lado só: escolha a Entrada 1 ou 2)
                 combo.addItem("Entradas 1+2 (mesinha com o pan no meio)", INPUT_SUM)
                 combo.setItemData(combo.count() - 1, "A média das entradas 1 e 2 da placa", Qt.ToolTipRole)
+            combo.addItem("Desativado", OFF)
+            combo.setItemData(combo.count() - 1, "A trilha não ouve nenhuma entrada (fica desligada)", Qt.ToolTipRole)
             combo.setEnabled(d is not None)
             self._select(combo, default if cur is None else cur, data=True)
         if d is not None and n == 1 and not self.in_hint.isVisible():
-            self.in_hint.setText("Placa com uma entrada só (Guitar Link e parecidas): Guitarra, Baixo e Vocal "
-                                 "ouvem a Entrada 1. Ligue só a trilha do instrumento que está plugado.")
+            self.in_hint.setText("Placa com uma entrada só (Guitar Link e parecidas): escolha Entrada 1 no "
+                                 "instrumento plugado e Desativado nos outros.")
             self.in_hint.setVisible(True)
 
     def _update_rates(self):
@@ -320,6 +333,25 @@ class AudioDialog(QDialog):
             output_offset=self.out_pair.currentData() or 0,
             click_offset=self.click_pair.currentData() if self.click_pair.currentData() is not None else -2,
         )
-        channels = {"guitar": self.g_ch.currentData() or 0, "bass": self.b_ch.currentData() or 0,
-                    "vocal": self.v_ch.currentData() or 0}
+        channels = {}
+        for attr, name in TRACK_OF.items():
+            combo = getattr(self, attr)
+            ch = combo.currentData()
+            if not combo.isEnabled() or ch is None:        # sem placa de entrada: o canal escolhido antes fica
+                channels[name] = self.engine.input_channel.get(name, 0)
+            elif ch != OFF:
+                channels[name] = ch
         return cfg, channels
+
+    def track_switches(self):
+        """{trilha: liga (True) / desliga (False)} só das que mudaram aqui: Desativado desliga; escolher uma
+        entrada numa que estava Desativado liga."""
+        out = {}
+        for attr, name in TRACK_OF.items():
+            combo = getattr(self, attr)
+            if not combo.isEnabled():                       # sem placa de entrada: ninguém liga nem desliga
+                continue
+            on = combo.currentData() != OFF
+            if on != self.was_on.get(name, True):
+                out[name] = on
+        return out

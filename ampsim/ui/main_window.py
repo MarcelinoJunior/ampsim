@@ -46,6 +46,7 @@ TITLES = {"guitar": "Guitarra", "bass": "Baixo", "pads": "Pad/Piano", "vocal": "
 NO_MIDI = "(nenhum)"
 PAGE_ORDER = ("guitar", "bass", "pads", "vocal", "palco")
 UPDATE_RETRY_MS = (30_000, 120_000, 600_000)     # sem internet ao abrir: tenta de novo depois de cada espera
+UPDATE_EVERY_MS = 6 * 3600 * 1000                # aberto por dias (PC do templo): confere de novo a cada 6 h
 
 
 class _PageStack(QStackedWidget):
@@ -295,6 +296,7 @@ class MainWindow(QMainWindow):
         self._update_bridge.progress.connect(self._update_progress)
         self._update_thread = None
         self._update_tries = 0
+        self._update_is_ready = False       # versão nova já baixada: só falta reiniciar
         self._update_name = ""
         self._update_pct = -1
         self.topbar.update_btn.clicked.connect(lambda *_: self.restart())
@@ -311,6 +313,10 @@ class MainWindow(QMainWindow):
             updater.set_boot_check(self.auto_update)
             if self.auto_update:
                 QTimer.singleShot(2500, self.check_updates)
+            self._update_every = QTimer(self)
+            self._update_every.setInterval(UPDATE_EVERY_MS)
+            self._update_every.timeout.connect(self._periodic_update_check)
+            self._update_every.start()
         # tela remota (celular/tablet na rede): liga sozinho se ficou ligado da última vez
         self.remote = Remote(self)
         self.topbar.web_btn.clicked.connect(lambda *_: self.open_webserver())
@@ -1157,6 +1163,11 @@ class MainWindow(QMainWindow):
         self.dock.version_label.setText(f"Versão {version_text()} · {sha[:7] or '?'} ({mode})" +
                                         (f"\n{extra}" if extra else ""))
 
+    def _periodic_update_check(self):
+        """AmpSim aberto há horas: confere de novo (com a atualização automática ligada e nada já baixado)."""
+        if self.auto_update and not self._update_is_ready:
+            self.check_updates()
+
     def _set_auto_update(self, on):
         self.auto_update = on
         updater.set_boot_check(on)
@@ -1250,6 +1261,7 @@ class MainWindow(QMainWindow):
 
     def _update_ready(self, info):
         notes = [n for n in info.notes if n != "ok"]
+        self._update_is_ready = True
         updater.log(f"versão {info.label()} pronta para reiniciar")
         self.topbar.set_update(" Reiniciar para atualizar", " Reiniciar")
         self.topbar.update_btn.setToolTip(f"Versão {info.label()}: {info.message}\n"
@@ -1379,6 +1391,12 @@ class MainWindow(QMainWindow):
         if dlg.exec():
             cfg, channels = dlg.result_config()
             self.engine.input_channel.update(channels)
+            for name, on in dlg.track_switches().items():      # "Desativado" desliga; uma entrada religa
+                t = self.engine.tracks[name]
+                if name == "vocal":
+                    t.set_switch("on", on)
+                else:
+                    t.set_param("track", "on", on)
             self.engine.config = cfg
             self._start_audio()
         else:

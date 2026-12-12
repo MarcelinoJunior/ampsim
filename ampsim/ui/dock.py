@@ -1128,7 +1128,8 @@ class BottomDock(QFrame):
         self.auto_update.setChecked(True)
         self.auto_update.setFocusPolicy(Qt.NoFocus)
         self.auto_update.setToolTip("Ao ligar o computador, o AmpSim confere o GitHub e pergunta se quer atualizar.\n"
-                                    "Ao abrir, confere de novo e baixa a versão nova em segundo plano.")
+                                    "Ao abrir (e a cada 6 horas com ele aberto), confere de novo e baixa a versão\n"
+                                    "nova em segundo plano; aí é só clicar em Reiniciar para atualizar.")
         col.addWidget(self.auto_update)
         self.version_label = QLabel("")
         self.version_label.setObjectName("small")
