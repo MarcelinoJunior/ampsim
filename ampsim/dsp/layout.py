@@ -32,6 +32,7 @@ A_SAGCOEF = 53                   # coeficiente do envelope de "sag" (taxa 4x)
 NR_ON, NR_HUM, NR_DYN, NR_THR, NR_ATT, NR_REL, NR_FMIN, NR_FMAX, NR_HPF, NR_LPF = range(54, 64)
 A_HEAD = 65                      # folga do estágio de potência (1 = satura cedo)
 T_AMP = 64                       # 0 = trilha sem amp/gabinete/pedais de entrada (só efeitos)
+T_SMOOTH = 66                    # coeficiente da rampa de volume/pan/mudo da trilha
 D_SIZE = 80
 
 # ---------------------------------------------------------------- slots de biquad (BQ/Z)
@@ -69,6 +70,7 @@ S_PEAK_IN, S_PEAK_OUT = 14, 15
 S_GATE_OPEN = 16
 S_DL_LEN = 17                 # tamanho do buffer de delay (potência de 2)
 S_NR_ENV, S_NR_IC1, S_NR_IC2 = 18, 19, 20
+S_VOL_L, S_VOL_R, S_VOL_SET = 21, 22, 23  # ganhos de saída na rampa (S_VOL_SET = 0: estado zerado, entra direto)
 ST_SIZE = 32
 
 # ---------------------------------------------------------------- reverb (Freeverb)

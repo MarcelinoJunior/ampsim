@@ -17,6 +17,10 @@ def _no_real_midi(monkeypatch):
     # nem as saídas de áudio do Windows: uma placa ligada/desligada durante a bateria fazia a janela de
     # teste perguntar "usar esta saída?" e a bateria parava esperando a resposta
     monkeypatch.setattr("ampsim.audio.hotplug.audio_outputs", lambda: [])
+    # nem a placa padrão do PC: com o ASIO4ALL (8 entradas) a aba Palco abria 8 trilhas e o resultado dependia
+    # de qual computador roda a bateria
+    from ampsim.audio import devices
+    monkeypatch.setattr(devices, "default_config", devices.AudioConfig)
 
 
 @pytest.fixture(autouse=True)

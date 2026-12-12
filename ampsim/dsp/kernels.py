@@ -28,13 +28,13 @@ from .layout import (
     RV_APS, RV_COMBS, RV_DAMP, RV_DRY, RV_FB, RV_ON, RV_WET, RV_WIDTH,
     S_CH_PHASE, S_CH_POS, S_COMP_ENV, S_DL_LEN, S_DL_LP_L, S_DL_LP_R, S_DL_POS,
     S_GATE_ENV, S_GATE_GAIN, S_GATE_OPEN, S_IR_POS, S_OSD0, S_OSD1, S_OSU0, S_OSU1,
-    S_NR_ENV, S_NR_IC1, S_NR_IC2, S_PEAK_IN, S_PEAK_OUT, S_SAG,
+    S_NR_ENV, S_NR_IC1, S_NR_IC2, S_PEAK_IN, S_PEAK_OUT, S_SAG, S_VOL_L, S_VOL_R, S_VOL_SET,
     SS_AGE, SS_BEND, SS_LFO, SS_MOD, SS_PRESTART, SS_PULSE, SS_SUSTAIN, SS_XF, SS_XFMUL, SS_XFOCT,
     SY_AATT, SY_ADEC, SY_AREL, SY_ASUS, SY_BEND_RANGE, SY_CUTOFF, SY_DETUNE, SY_FATT,
     SY_FDEC, SY_FENV, SY_FREL, SY_FSUS, SY_KEYTRK, SY_LFODEPTH, SY_LFORATE, SY_MIX2,
     SY_PULSE_DEPTH, SY_PULSE_FILT, SY_PULSE_RATE, SY_PULSE_RETRIG, SY_PULSE_SHAPE,
     SY_RESO, SY_SEMI2, SY_SUB, SY_VELSENS, SY_VOL, SY_WAVE1, SY_WAVE2,
-    T_AMP, T_INGAIN, T_PANL, T_PANR, T_VOL,
+    T_AMP, T_INGAIN, T_PANL, T_PANR, T_SMOOTH, T_VOL,
     V_ACTIVE, V_AGE, V_ELEVEL, V_ESTAGE, V_FLEVEL, V_FREQ, V_FSTAGE, V_GATE, V_HELD,
     V_IC1, V_IC2, V_NOTE, V_PH1, V_PH2, V_PHS, V_VEL,
 )
@@ -61,6 +61,39 @@ def flush_denormals(Z):
         for j in range(Z.shape[1]):
             if -1e-15 < Z[i, j] < 1e-15:
                 Z[i, j] = 0.0
+
+
+@njit(**JIT)
+def peak_stereo(B, n):
+    """Pico de um buffer estéreo (medidor de entrada dos canais Pad contínuo/Pads)."""
+    p = 0.0
+    for i in range(n):
+        a = max(abs(B[i, 0]), abs(B[i, 1]))
+        if a > p:
+            p = a
+    return p
+
+
+@njit(**JIT)
+def peak_inputs(A, n, PEAK):
+    """Pico de cada canal da placa (A: entrada do driver, n amostras) guardado em PEAK (o maior desde a
+    última leitura): medidores "Entrada 1, 2…" da aba Palco, com CLIP."""
+    nc = min(A.shape[1], PEAK.shape[0])
+    for c in range(nc):
+        p = PEAK[c]
+        for i in range(n):
+            a = abs(A[i, c])
+            if a > p:
+                p = a
+        PEAK[c] = p
+
+
+@njit(**JIT)
+def sum_inputs(A, n, OUT):
+    """Entrada "1+2": a média dos canais 1 e 2 da placa em OUT[:, 0] (mesinhas como a Q-12 mandam o
+    instrumento pelos dois lados quando o pan está no meio)."""
+    for i in range(n):
+        OUT[i, 0] = (A[i, 0] + A[i, 1]) * 0.5
 
 
 @njit(**JIT)
@@ -492,20 +525,37 @@ def process_post_fx(n, D, BQ, Z, ST, IR, IRH, CHB, DLB, RVB, RVOFF, RVLEN, RVPOS
 
 @njit(**JIT)
 def process_post_out(n, mix, D, Z, ST, W):
-    """Volume/pan da trilha, somando W[3]/W[4] em `mix`."""
+    """Volume/pan/mudo da trilha (com rampa, sem estalo), somando W[3]/W[4] em `mix`."""
     L = W[3]
     R = W[4]
     vl = D[T_VOL] * D[T_PANL]
     vr = D[T_VOL] * D[T_PANR]
+    if ST[S_VOL_SET] < 0.5:
+        ST[S_VOL_SET] = 1.0
+        ST[S_VOL_L] = vl
+        ST[S_VOL_R] = vr
+    gl = ST[S_VOL_L]
+    gr = ST[S_VOL_R]
+    c = D[T_SMOOTH]
     peak = ST[S_PEAK_OUT]
     for i in range(n):
-        l = L[i] * vl
-        r = R[i] * vr
+        if gl != vl:
+            gl += (vl - gl) * c
+            if abs(vl - gl) < 1e-6:
+                gl = vl
+        if gr != vr:
+            gr += (vr - gr) * c
+            if abs(vr - gr) < 1e-6:
+                gr = vr
+        l = L[i] * gl
+        r = R[i] * gr
         mix[i, 0] += l
         mix[i, 1] += r
         a = max(abs(l), abs(r))
         if a > peak:
             peak = a
+    ST[S_VOL_L] = gl
+    ST[S_VOL_R] = gr
     ST[S_PEAK_OUT] = peak
     flush_denormals(Z)
 
@@ -519,13 +569,15 @@ def process_track(src, ch, n, mix, D, BQ, Z, ST, H, OSU, OSD, IR, IRH, CHB, DLB,
 
 
 @njit(**JIT)
-def mix_soundfont(B, n, mix, synth_out, shim, KBS, ROUTE, to_chain, keys_gain, drums_gain, pad_gain,
+def mix_soundfont(B, n, BUSP, BUSD, synth_out, shim, KBS, ROUTE, to_chain, keys_gain, drums_gain, pad_gain,
                   keys_shim, pad_shim, EQB, EQZ, EQP, TAP, PADTAP):
     """Soma a saída do FluidSynth (um grupo por canal; ver audio/soundfont.py) e monta o envio do
     Shimmer.
 
     ROUTE[canal]: 0-3 = camada das teclas (vai para KBS[camada], onde cada uma tem os seus efeitos),
-    4 = pad contínuo (com o EQ próprio: EQB/EQZ/EQP), 5 = bateria, -1 = não usado.
+    4 = pad contínuo (com o EQ próprio: EQB/EQZ/EQP; soma em BUSP), 5 = bateria (soma em BUSD), -1 = não usado.
+    BUSP/BUSD são os canais do Pad contínuo e dos Pads (o motor passa os plugins e os medidores deles e só
+    depois soma na mixagem).
     Teclas com to_chain vão para a trilha (mono, passam pelo amplificador), menos as camadas com
     TAP[camada] > 0.5 (cadeia FX ligada): essas vão para KBS também com to_chain, e o motor passa a cadeia
     nelas antes de somar no caminho do amplificador. Retorna o pico do que foi direto para a saída.
@@ -593,10 +645,12 @@ def mix_soundfont(B, n, mix, synth_out, shim, KBS, ROUTE, to_chain, keys_gain, d
         else:
             send += keys_mono * keys_shim
         shim[i] = send
+        BUSP[i, 0] += pl
+        BUSP[i, 1] += pr
+        BUSD[i, 0] += dl
+        BUSD[i, 1] += dr
         l = dl + pl
         r = dr + pr
-        mix[i, 0] += l
-        mix[i, 1] += r
         a = max(abs(l), abs(r))
         if a > peak:
             peak = a
@@ -1155,12 +1209,17 @@ def warmup(fs=48000.0):
     write_output(mix, n, out, 0, 1.0)
     write_output_lim(mix, n, out, 0, 1.0, limiter_state(48000.0))
     so = np.zeros((n, 1), dtype=np.float32)
+    peak_stereo(mix, n)
+    pin = np.zeros((n, 2), dtype=np.float32)
+    peak_inputs(pin, n, np.zeros(8))
+    sum_inputs(pin, n, so)
     sh = np.zeros(n)
     route = np.full(8, -1, dtype=np.int64)
     route[0], route[1], route[4], route[5] = 0, 1, 4, 5
     kbs = np.zeros((4, n, 2))
     for chain in (True, False):
-        mix_soundfont(np.zeros((48, n), dtype=np.float32), n, mix, so, sh, kbs, route, chain, 1.0, 1.0, 1.0,
+        mix_soundfont(np.zeros((48, n), dtype=np.float32), n, mix, np.zeros((n, 2)), so, sh, kbs, route, chain,
+                      1.0, 1.0, 1.0,
                       0.5, 0.5, np.zeros((14, 5)), np.zeros((14, 2)), np.array([1.0, 1.0, 1.0]),
                       np.array([0.0, 1.0, 0.0, 0.0]), np.zeros((n, 2)))
     from .channeleq import process_eq

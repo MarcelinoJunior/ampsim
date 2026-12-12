@@ -4,9 +4,12 @@ Cada pista usa o EQ que ela já tem, para nunca haver dois EQs fazendo o mesmo t
     Guitarra/Baixo   o pedal Equalizador da trilha (bandas fixas: arrastar na vertical)
     Vocal            o EQ de voz da trilha
     Pad contínuo     o EQ do pad (o mesmo da janela do pad)
-    Layers e Master  o EQ de pista (dsp/channeleq.py)
-O RTA usa os anéis do motor (engine.rta_track): só uma pista por vez. Enquanto a aba está visível ela reserva
-os anéis (engine.rta_claim), e o analisador da aba Guitarra/Baixo espera.
+    Layers, Pads e Master  o EQ de pista (dsp/channeleq.py)
+O RTA usa os anéis do motor (engine.rta_track), uma pista por vez; o analisador da aba Guitarra/Baixo tem os dele
+(engine.track_taps), e os dois funcionam juntos.
+
+O painel pode ficar fixo na barra de baixo ou numa janela própria (botão no painel, menu Exibir): em janela ele
+continua funcionando com qualquer aba aberta, e a barra de baixo mostra só o aviso com o botão de fixar de volta.
 """
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
@@ -17,7 +20,10 @@ from ..dsp.filters import biquad
 from ..dsp.padeq import PAD_EQ_PARAMS
 from ..dsp.params import EQ_FREQS, EFFECT_BY_KEY
 from ..dsp.vocal import EQ_FREQS as VOCAL_FREQS, VOCAL_EFFECT_BY_KEY
-from .analyzer import EqGraph, Handle, PAD_HANDLES, RTA_MS, Spectrum, _bq_mag
+from .analyzer import (
+    DOCK_TEXT, DOCK_TIP, FLOAT_TEXT, FLOAT_TIP, EqGraph, FloatWindow, Handle, PAD_HANDLES, RTA_MS, Spectrum, _bq_mag,
+    open_saved_window, window_state,
+)
 from .theme import ACCENT, C
 from .widgets import ToggleSwitch
 
@@ -157,7 +163,7 @@ class PadTarget:
 
 
 class ChannelTarget:
-    """Layer ou Master: o EQ de pista (dsp/channeleq.py)."""
+    """Layer, Pads (bateria) ou Master: o EQ de pista (dsp/channeleq.py)."""
     bands = ()
     handles = CH_HANDLES
     params = CH_EQ_PARAMS
@@ -165,11 +171,11 @@ class ChannelTarget:
     def __init__(self, win, which):
         self.inst = win.inst
         self.engine = win.engine
-        self.which = which                       # 0-3 (camada) ou "master"
-        self.rta = "master" if which == "master" else f"L{which + 1}"
+        self.which = which                       # 0-3 (camada), "drums" ou "master"
+        self.rta = which if which in ("master", "drums") else f"L{which + 1}"
 
     def values(self):
-        return self.inst.master_eq if self.which == "master" else self.inst.layer_eq[self.which]
+        return self.inst._ch_eq(self.which)
 
     def is_on(self):
         return bool(self.values()["on"])
@@ -181,7 +187,9 @@ class ChannelTarget:
         self.inst.set_channel_eq(self.which, **v)
 
     def curve(self, freqs):
-        eq = self.engine.master_eq if self.which == "master" else self.engine.layer_eq[self.which]
+        w = self.which
+        eq = (self.engine.master_eq if w == "master" else self.engine.drums_eq if w == "drums"
+              else self.engine.layer_eq[w])
         return eq.response(freqs)
 
     def reset(self):
@@ -198,6 +206,9 @@ class EqPanel(QWidget):
         self.target_id = "master"
         self._sig = None
         self.spec_in = self.spec_out = None
+        self.float_win = None
+        self.home = None                         # layout na barra de baixo (BottomDock._build_eq)
+        self.away = None                         # aviso que fica na barra enquanto o painel está em janela
         lay = QVBoxLayout(self)
         lay.setContentsMargins(4, 0, 4, 2)
         lay.setSpacing(3)
@@ -238,6 +249,11 @@ class EqPanel(QWidget):
         self.hint.setStyleSheet(f"color: {C['dim']};")
         self.hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         top.addWidget(self.hint, 1)
+        self.float_btn = QPushButton(FLOAT_TEXT)
+        self.float_btn.setFocusPolicy(Qt.NoFocus)
+        self.float_btn.setToolTip(FLOAT_TIP)
+        self.float_btn.clicked.connect(lambda *_: self.set_window(self.float_win is None))
+        top.addWidget(self.float_btn)
         lay.addLayout(top)
         self.graph = EqGraph(ACCENT, 15.0)
         self.graph.setMinimumHeight(80)
@@ -258,7 +274,7 @@ class EqPanel(QWidget):
                (None, "Saídas")]
         for n, sound, on in self.inst.layer_sounds():
             out.append((f"L{n}", f"Layer {n} · {sound or 'sem timbre'}" + ("" if on else " (desligada)")))
-        out += [("pad", "Pad contínuo"), ("master", "Master (saída principal)")]
+        out += [("pad", "Pad contínuo"), ("drums", "Pads (bateria e gravações)"), ("master", "Master (saída principal)")]
         return out
 
     def refresh_targets(self):
@@ -286,8 +302,8 @@ class EqPanel(QWidget):
             return VocalTarget(self.win)
         if tid == "pad":
             return PadTarget(self.win)
-        if tid == "master":
-            return ChannelTarget(self.win, "master")
+        if tid in ("master", "drums"):
+            return ChannelTarget(self.win, tid)
         return ChannelTarget(self.win, int(tid[1:]) - 1)
 
     def select(self, tid):
@@ -404,9 +420,36 @@ class EqPanel(QWidget):
                     if self.show_in.isChecked() else None)
         g.update()
 
+    # ------------------------------------------------------------------ fixo embaixo ou em janela
+    def set_window(self, on, geometry=None, pinned=False):
+        """Abre o painel numa janela própria (on) ou fixa de volta na barra de baixo."""
+        if bool(on) == (self.float_win is not None) or self.home is None:
+            return
+        if on:
+            self.home.removeWidget(self)
+            self.float_win = FloatWindow("Equalizador — AmpSim", self, lambda: self.set_window(False), geometry, pinned,
+                                         980, 460)
+            self.away.show()
+            self.float_btn.setText(DOCK_TEXT)
+            self.float_btn.setToolTip(DOCK_TIP)
+            self.float_win.show()
+            self.show()
+        else:
+            w, self.float_win = self.float_win, None
+            self.home.insertWidget(0, self, 1)
+            self.away.hide()
+            self.float_btn.setText(FLOAT_TEXT)
+            self.float_btn.setToolTip(FLOAT_TIP)
+            self.show()
+            w.dispose()
+        changed = getattr(self.win, "eq_window_changed", None)
+        if changed is not None:
+            changed()
+
     # ------------------------------------------------------------------ sessão
     def get_state(self):
-        return dict(target=self.target_id, rta_out=self.show_out.isChecked(), rta_in=self.show_in.isChecked())
+        return dict(target=self.target_id, rta_out=self.show_out.isChecked(), rta_in=self.show_in.isChecked(),
+                    **window_state(self.float_win))
 
     def load_state(self, st):
         if not isinstance(st, dict):
@@ -417,3 +460,4 @@ class EqPanel(QWidget):
             self.show_in.setChecked(st["rta_in"])
         if self.combo.findData(st.get("target")) >= 0:
             self.select(st["target"])
+        open_saved_window(self, st)

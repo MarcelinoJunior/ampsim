@@ -34,6 +34,7 @@ VOCAL_SHORT = {"tune": "Autotune", "harmony": "Harmonia", "hpf": "Filtro", "gate
 TRACK_VOL = next(p for p in TRACK_PARAMS if p.key == "volume")
 NAME_MAX = 60
 TRACK_COMMANDS = ("trilha_preset_passo", "trilha_preset", "trilha_volume", "trilha_on", "trilha_mute", "trilha_fala",
+                  "trilha_afinador",
                   "efeito_on",
                   "efeito_param", "trilha_salvar")
 
@@ -366,6 +367,12 @@ class Remote(QObject):
             if name != "vocal" or not isinstance(on, bool):       # só a Vocal tem modo fala
                 return
             track.set_switch("talk", on)
+        elif c == "trilha_afinador":
+            on = msg.get("on")
+            if not isinstance(on, bool):
+                return
+            if on != win.tuner_open_on(name):
+                win.toggle_tuner(name)
         elif c == "efeito_on":
             eff, on = _str(msg.get("efeito")), msg.get("on")
             if eff not in fx_map or not isinstance(on, bool):
@@ -551,10 +558,11 @@ class Remote(QObject):
                "volume": round(to_norm(TRACK_VOL, vol) * 100),
                "txt": "-∞ dB" if vol <= TRACK_VOL.lo + 0.05 else fmt_value(TRACK_VOL, vol),
                "on": bool(tv["on"]), "efeitos": fx, "audio": self.win.engine.running,
-               "nam": str(nam.get("file")) if nam_on else ""}
+               "nam": str(nam.get("file")) if nam_on else "", "mudo": bool(tv.get("mute")),
+               "afinador": self.win.tuner_open_on(name),
+               "afinador_txt": self.win.tuner.remote_text() if self.win.tuner_open_on(name) else ""}
         if name == "vocal":
             e = self.win.engine
-            out["mudo"] = bool(tv.get("mute"))
             out["pode_mutar"] = True
             out["fala"] = bool(tv.get("talk"))
             sung = t.tuner() if tv["on"] and e.running else None

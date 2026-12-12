@@ -239,7 +239,34 @@ class BottomDock(QFrame):
     def _build_eq(self):
         from .eq_tab import EqPanel
         self.eq_panel = EqPanel(self.win)
-        return self.eq_panel
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.eq_panel, 1)
+        away = QWidget()
+        al = QHBoxLayout(away)
+        al.addStretch(1)
+        al.addWidget(QLabel("O Equalizador está numa janela separada."))
+        front = QPushButton("Mostrar a janela")
+        front.setFocusPolicy(Qt.NoFocus)
+        front.clicked.connect(lambda *_: self._raise_eq())
+        al.addWidget(front)
+        back = QPushButton("⇲ Fixar embaixo")
+        back.setFocusPolicy(Qt.NoFocus)
+        back.clicked.connect(lambda *_: self.eq_panel.set_window(False))
+        al.addWidget(back)
+        al.addStretch(1)
+        away.hide()
+        lay.addWidget(away, 1)
+        self.eq_panel.home, self.eq_panel.away = lay, away
+        return box
+
+    def _raise_eq(self):
+        w = self.eq_panel.float_win
+        if w is not None:
+            w.showNormal()
+            w.raise_()
+            w.activateWindow()
 
     # ------------------------------------------------------------------ Pads
     def _build_pads(self):

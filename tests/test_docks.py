@@ -62,7 +62,8 @@ def win(app, dirs):
 def test_menus_list_every_subwindow(win):
     bar = win.menu_bar
     assert [a.text().replace("&", "") for a in bar.actions()] == ["Arquivo", "Exibir", "Áudio", "Ferramentas", "Ajuda"]
-    texts = [a.text() for a in win.view_menu.actions() if a.text() and a.menu() is None]
+    texts = [a.text() for a in win.view_menu.actions() if a.text() and a.menu() is None
+             and a is not win.action_eq_window]
     assert texts[:len(DOCKS)] == [t for _k, t, *_ in DOCKS]
     assert texts[-2:] == ["Travar subjanelas", "Restaurar layout padrão"]
     # tudo nos menus do canto esquerdo: a barra de cima não tem mais o botão Arquivo nem o ☰

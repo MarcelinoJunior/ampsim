@@ -289,7 +289,7 @@ def test_tab_lists_inputs_and_outputs(win, app):
     ids = [p.combo.itemData(i) for i in range(p.combo.count())]
     assert ids[:4] == [None, "guitar", "bass", "vocal"]
     assert ids[4] is None and "L1" in ids and "L2" in ids and "L3" not in ids
-    assert ids[-2:] == ["pad", "master"]
+    assert ids[-3:] == ["pad", "drums", "master"]          # Pads: o canal da bateria (aba Palco)
     win.inst.add_layer("Coral")
     win.refresh_sounds()
     app.processEvents()
@@ -343,8 +343,7 @@ def test_vocal_points_and_curve_without_turning_the_mic_on(win, app):
     assert not v.running                              # EQ nunca liga o microfone
 
 
-def test_rta_claim_follows_the_tab(win, app, monkeypatch):
-    monkeypatch.setattr(win.pages["guitar"].analyzer, "isVisible", lambda: True)
+def test_rta_claim_follows_the_tab(win, app):
     p = panel(win, app)
     eng = win.engine
     p.select("master")
@@ -355,7 +354,7 @@ def test_rta_claim_follows_the_tab(win, app, monkeypatch):
     assert eng.rta_track == "guitar" and eng.rta_claim == "guitar"
     p.select("master")
     p._tick()
-    # o analisador da aba Guitarra não toma os anéis enquanto a aba Equalizador está aberta
+    # o analisador da aba Guitarra tem anéis próprios: não mexe nos da aba Equalizador
     win.tabs.setCurrentWidget(win.pages["guitar"])
     win.dock.show_tab(EQ_TAB)
     app.processEvents()
@@ -365,8 +364,6 @@ def test_rta_claim_follows_the_tab(win, app, monkeypatch):
     win.dock.show_tab(0)
     app.processEvents()
     assert eng.rta_claim is None and eng.rta_track is None
-    win.pages["guitar"].analyzer._tick()
-    assert eng.rta_track == "guitar"
     p.show_out.setChecked(True)
 
 

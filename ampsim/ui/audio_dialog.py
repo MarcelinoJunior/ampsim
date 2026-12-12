@@ -1,11 +1,12 @@
 """Diálogo de configuração de áudio: API, dispositivos, taxa, buffer e canais."""
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel,
     QMessageBox, QPushButton, QVBoxLayout,
 )
 
 from ..audio import devices as dev
+from ..audio.engine import INPUT_SUM
 
 NO_INPUT = "(nenhuma — só pads e teclas)"
 
@@ -247,8 +248,17 @@ class AudioDialog(QDialog):
             combo.clear()
             for c in range(n):
                 combo.addItem(f"Entrada {c + 1}", c)
+            if n >= 2:
+                # mesinhas tipo Q-12 mandam pelo USB a mistura em estéreo: com o pan do canal no meio, o
+                # instrumento chega nos dois lados (sem o pan, um lado só: escolha a Entrada 1 ou 2)
+                combo.addItem("Entradas 1+2 (mesinha com o pan no meio)", INPUT_SUM)
+                combo.setItemData(combo.count() - 1, "A média das entradas 1 e 2 da placa", Qt.ToolTipRole)
             combo.setEnabled(d is not None)
             self._select(combo, default if cur is None else cur, data=True)
+        if d is not None and n == 1 and not self.in_hint.isVisible():
+            self.in_hint.setText("Placa com uma entrada só (Guitar Link e parecidas): Guitarra, Baixo e Vocal "
+                                 "ouvem a Entrada 1. Ligue só a trilha do instrumento que está plugado.")
+            self.in_hint.setVisible(True)
 
     def _update_rates(self):
         """Só deixa escolher as taxas que a saída e a entrada aceitam juntas."""

@@ -11,7 +11,7 @@ from ..version import version_text
 from .theme import ACCENT, C
 
 NAV = (("guitar", "Guitarra", "guitar"), ("bass", "Baixo", "bass"), ("pads", "Pad/Piano", "keys"),
-       ("vocal", "Vocal", "mic"))
+       ("vocal", "Vocal", "mic"), ("palco", "Palco", "mixer"))
 
 
 PRESET_W, PRESET_W_TIGHT = 190, 115       # lista de presets da barra: normal e com o botão de atualização em tela estreita
@@ -198,8 +198,8 @@ class TopBar(QFrame):
         lay.addWidget(self.web_btn)
 
     # ------------------------------------------------------------------ janela estreita (ex. 1366 px)
-    # Três jeitos, do mais largo para o mais estreito: completo; abas sem ícone (o resto igual: cabe em
-    # 1536 px com as 4 abas); compacto (sem o nome/versão, Webserver só com o ícone, abas com ícone).
+    # Três jeitos, do mais largo para o mais estreito: completo; abas sem ícone (o resto igual); compacto (sem o
+    # nome/versão, Webserver só com o ícone e abas sem ícone: as 5 abas cabem em 1366 px).
     FULL, NO_NAV_ICONS, COMPACT = 0, 1, 2
 
     def _set_mode(self, mode):
@@ -209,7 +209,7 @@ class TopBar(QFrame):
         self.web_btn.setText("" if self._compact else " Webserver")
         self.set_midi(*self._midi)
         for b, ic in zip(self.nav, self._nav_icons):
-            b.setIcon(QIcon() if mode == self.NO_NAV_ICONS else ic)
+            b.setIcon(ic if mode == self.FULL else QIcon())
         self._fit_nav()
 
     def _set_compact(self, on):

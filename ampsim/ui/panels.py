@@ -4,7 +4,7 @@ Layout:
     centro: Amplificador (seletor único: modelos AmpSim / capturas NAM / plugins VST3 / sem amp)
             e os controles do amp escolhido; pedais antes do amp (redutor de ruído, gate,
             compressor, overdrive) e depois (chorus, delay, reverb); EQ gráfico + RTA
-    direita: trilha (liga, entrada, volume, pan, medidores, calibrar ruído) e gabinete
+    direita: a trilha (ui/track_side.py): entrada, processamento e saída, igual nas três abas
 """
 import dataclasses
 import math
@@ -24,15 +24,17 @@ from ..audio import vst
 from ..dsp.nam import CAPTURE_TRIM_DB, list_captures
 from ..dsp.params import AMP_MODELS, CAB_IR_INDEX, EFFECT_BY_KEY, SYNTH_GROUPS, TRACK_PARAMS
 from ..dsp.synth import SYNTH_PRESETS
+from ..dsp.vocal import VOCAL_EFFECT_BY_KEY
 from ..presets import FACTORY
 from .amp_skins import SKINS, TRADEMARK_NOTICE, capture_face, paint_face
 from .icons import icon
 from .theme import ACCENT, C
-from .widgets import Knob, LedButton, Meter, ToggleSwitch, find_data, fmt_value
+from .widgets import Knob, LedButton, ToggleSwitch, find_data, fmt_value
 
 CALIB_TICKS = 70          # ~2,3 s com o timer de 33 ms da janela principal
 CALIB_SKIP = 10           # ignora o começo (clique do mouse, transientes)
 CALIB_MARGIN_DB = 6.0     # limiar fica 6 dB acima do pico do ruído
+CLIP_LEVEL = 0.999        # pico na entrada que acende o CLIP
 
 PRE_AMP = ("denoise", "gate", "comp", "overdrive")
 POST_AMP = ("eq", "chorus", "delay", "reverb")
@@ -105,6 +107,7 @@ class _VLabel(QWidget):
 
 class EffectPanel(QFrame):
     """Pedal compacto: LED + nome (+ seletores) numa linha, knobs pequenos na outra."""
+    KNOB_SIZE = "small"
 
     def __init__(self, eff, accent, page):
         super().__init__()
@@ -135,7 +138,9 @@ class EffectPanel(QFrame):
                 self.controls[p.key] = combo
                 head.addWidget(combo)
             else:
-                knob = _flex(Knob(p, accent, size="small"))
+                knob = Knob(p, accent, size=self.KNOB_SIZE)
+                if self.KNOB_SIZE == "small":
+                    _flex(knob)
                 knob.valueChanged.connect(lambda v, k=p.key: self._changed(k, v))
                 self.controls[p.key] = knob
                 knobs.addWidget(knob)
@@ -165,7 +170,8 @@ class EffectPanel(QFrame):
 
 
 class CabPanel(EffectPanel):
-    """Gabinete, ao lado do amplificador."""
+    """Gabinete, na coluna da trilha."""
+    KNOB_SIZE = "mini"
 
     def __init__(self, eff, accent, page):
         super().__init__(eff, accent, page)
@@ -201,6 +207,7 @@ class CabPanel(EffectPanel):
         if t.ir_error:
             txt = f"erro na IR: {t.ir_error}"
         self.ir_label.setText(txt)
+        self.ir_label.setVisible(bool(txt))
 
 
 class _EditorSignals(QObject):
@@ -568,12 +575,14 @@ class SynthPanel(QFrame):
 
 
 class ChannelStrip(QFrame):
-    """Canal na trilha (Guitarra e Baixo): Gate, Ganho e Compressor em knobs de painel analógico, sempre à mão.
-    São os mesmos ajustes dos pedais e do amplificador (não há efeito novo): mexer aqui move lá e vice-versa."""
+    """Canal na trilha: Gate, Ganho e Compressor em knobs de painel analógico, sempre à mão (na Vocal, Gate, De-esser
+    e Compressor). São os mesmos ajustes dos pedais e do amplificador (não há efeito novo): mexer aqui move lá e
+    vice-versa."""
 
-    def __init__(self, page, accent):
+    def __init__(self, page, accent, vocal=False):
         super().__init__()
         self.page = page
+        self.effects = VOCAL_EFFECT_BY_KEY if vocal else EFFECT_BY_KEY
         self.setObjectName("card")
         self.knobs = {}                     # (efeito, parâmetro) -> knob
         self.leds = {}                      # efeito -> LED
@@ -582,8 +591,17 @@ class ChannelStrip(QFrame):
         grid.setHorizontalSpacing(0)
         grid.setVerticalSpacing(0)
         grid.addLayout(self._head("gate", "Gate", accent), 0, 0, Qt.AlignHCenter)
+        if vocal:
+            grid.addLayout(self._head("deess", "De-ess", accent), 0, 1, Qt.AlignHCenter)
+            self.leds["deess"].setToolTip("Liga/desliga: De-esser (suaviza o “S”)")
+            grid.addLayout(self._head("comp", "Compressor", accent), 0, 2, 1, 2, Qt.AlignHCenter)
+            grid.addWidget(self._knob("gate", "threshold", "Limiar"), 1, 0)
+            grid.addWidget(self._knob("deess", "amount", "Quant."), 1, 1)
+            grid.addWidget(self._knob("comp", "amount", "Quant."), 1, 2)
+            grid.addWidget(self._knob("comp", "gain", "Volume"), 1, 3)
+            return
         gain = QLabel("Ganho")
-        gain.setObjectName("fxtitle")
+        gain.setObjectName("striptitle")
         gain.setMinimumHeight(22)
         grid.addWidget(gain, 0, 1, Qt.AlignHCenter)
         grid.addLayout(self._head("comp", "Compressor", accent), 0, 2, 1, 2, Qt.AlignHCenter)
@@ -596,19 +614,19 @@ class ChannelStrip(QFrame):
 
     def _head(self, effect, text, accent):
         row = QHBoxLayout()
-        row.setSpacing(5)
+        row.setSpacing(3)
         led = LedButton(accent)
         led.setToolTip(f"Liga/desliga: {text}")
         led.toggled.connect(lambda on, e=effect: self._toggled(e, on))
         self.leds[effect] = led
         row.addWidget(led)
         t = QLabel(text)
-        t.setObjectName("fxtitle")
+        t.setObjectName("striptitle")
         row.addWidget(t)
         return row
 
     def _knob(self, effect, key, label):
-        p = next(x for x in EFFECT_BY_KEY[effect].params if x.key == key)
+        p = next(x for x in self.effects[effect].params if x.key == key)
         k = Knob(dataclasses.replace(p, label=label), ACCENT, size="analog")
         k.set_skin(ACCENT, "#30343c", "#3d4250", C["text"], C["dim"], "#ffffff", style="skirt", skirt="#14161b")
         k.valueChanged.connect(lambda v, e=effect, kk=key: self._changed(e, kk, v))
@@ -650,6 +668,8 @@ class ChannelStrip(QFrame):
                 led.blockSignals(True)
                 led.setChecked(bool(vals[effect]["on"]))
                 led.blockSignals(False)
+        if not hasattr(self.page, "rig"):       # a Vocal não tem amplificador
+            return
         kind = self.page.rig.source()[0]
         nam = kind == "nam"
         self.knobs[("nam", "input")].setVisible(nam)
@@ -666,6 +686,7 @@ class TrackPage(QWidget):
         self.engine = engine
         self.panels = []
         self.controls_by_id = {}        # id estável "guitar/<efeito>/<parâmetro>" -> controle (midi_map.py)
+        self.compact = False
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(10)
@@ -732,6 +753,8 @@ class TrackPage(QWidget):
             reg(f"{n}/nam/{key}", w)
         reg(f"{n}/vst/mix", self.rig.vst_mix)
         reg(f"{n}/track/on", self.enabled)
+        reg(f"{n}/track/mute", self.mute_btn)
+        reg(f"{n}/track/tuner", self.tuner_btn)
         for key, w in self.track_knobs.items():
             reg(f"{n}/track/{key}", w)
         if self.channel is not None:
@@ -742,90 +765,25 @@ class TrackPage(QWidget):
         return list(self.controls_by_id)
 
     def _build_side(self, accent):
-        side = QFrame()
-        side.setObjectName("side")
-        side.setFixedWidth(262)
-        outer = QVBoxLayout(side)
-        outer.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea()          # janela baixa: a coluna rola por dentro, a janela nunca cresce por ela
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
-        inner = QWidget()
-        scroll.setWidget(inner)
-        outer.addWidget(scroll)
-        lay = QVBoxLayout(inner)
-        lay.setContentsMargins(10, 8, 10, 6)
-        lay.setSpacing(4)
-        head = QHBoxLayout()
-        hi = QLabel()
-        hi.setPixmap(icon({"guitar": "guitar", "bass": "bass"}.get(self.name, "eq"), C["text"], 18).pixmap(18, 18))
-        head.addWidget(hi)
-        t = QLabel({"guitar": "Trilha da Guitarra", "bass": "Trilha do Baixo"}.get(self.name, "Trilha das teclas"))
-        t.setObjectName("h2")
-        head.addWidget(t, 1)
-        self.enabled = ToggleSwitch()
+        from .plugin_slot import FxLine
+        from .track_side import TrackSide, side_button
+        keys = self.name == "pads"
+        title = {"guitar": "Trilha da Guitarra", "bass": "Trilha do Baixo"}.get(self.name, "Trilha das teclas")
+        side = TrackSide(title, {"guitar": "guitar", "bass": "bass"}.get(self.name, "eq"), TRACK_PARAMS, accent,
+                         has_input=not keys, has_mute=not keys)
+        self.side = side
+        self.enabled = side.enabled
         self.enabled.setToolTip("Liga/desliga a trilha")
         self.enabled.toggled.connect(lambda on: self._track_param("on", on))
-        head.addWidget(self.enabled)
-        lay.addLayout(head)
-        self.input_label = _small()
-        self.input_label.setWordWrap(True)
-        lay.addWidget(self.input_label)
-        self.mute_label = QLabel("")
-        self.mute_label.setObjectName("bad")
-        self.mute_label.setWordWrap(True)
-        lay.addWidget(self.mute_label)
-
-        card = QFrame()
-        card.setObjectName("card")
-        kl = QHBoxLayout(card)
-        kl.setContentsMargins(4, 8, 4, 4)
-        kl.setSpacing(0)
-        self.track_knobs = {}
-        for p in TRACK_PARAMS:
-            if self.name == "pads" and p.key == "input_gain":
-                continue
-            k = Knob(p, accent, size="medium")
-            k.valueChanged.connect(lambda v, key=p.key: self._track_param(key, v))
-            self.track_knobs[p.key] = k
-            kl.addWidget(k, 1)
-        lay.addWidget(card)
-
-        meters = QGridLayout()
-        meters.setHorizontalSpacing(8)
-        meters.setVerticalSpacing(4)
-        self.m_in, self.m_out = Meter(horizontal=True), Meter(horizontal=True)
-        for r, (lab, m) in enumerate((("Entrada", self.m_in), ("Saída", self.m_out))):
-            m.setFixedSize(170, 8)
-            if self.name == "pads" and m is self.m_in:
-                continue
-            meters.addWidget(_small(lab), r, 0)
-            meters.addWidget(m, r, 1)
-        lay.addLayout(meters)
-
+        self.input_label, self.mute_label = side.input_label, side.mute_label
+        self.m_in, self.m_out, self.clip = side.m_in, side.m_out, side.clip
+        self.track_knobs = side.knobs
+        for key, k in self.track_knobs.items():
+            k.valueChanged.connect(lambda v, key=key: self._track_param(key, v))
+        self.mute_btn, self.tuner_btn = side.mute_btn, side.tuner_btn
         self._calib = None
         self.channel = None
-        if self.name != "pads":
-            self.calib_btn = QPushButton(" Calibrar ruído")
-            self.calib_btn.setIcon(icon("volume", C["text"], 15))
-            self.calib_btn.setFocusPolicy(Qt.NoFocus)
-            self.calib_btn.setToolTip("Com o instrumento plugado e as cordas abafadas, mede o chiado da\n"
-                                      "entrada por 2 s e ajusta os limiares do Gate e do Redutor de Ruído.")
-            self.calib_btn.clicked.connect(self._start_calibration)
-            # plugins VST3 da trilha (cadeia FX no fim: depois do reverb, antes do volume da trilha)
-            from .plugin_slot import FxButton
-            crow = QHBoxLayout()
-            crow.setSpacing(6)
-            crow.addWidget(self.calib_btn, 1)
-            self.fx_btn = FxButton(lambda: self.track().fx_chain, self._open_fx)
-            self.fx_btn.setFixedSize(44, 28)
-            crow.addWidget(self.fx_btn)
-            lay.addLayout(crow)
-            self.channel = ChannelStrip(self, accent)
-            lay.addWidget(self.channel)
-        else:
+        if keys:
             row = QHBoxLayout()
             row.addWidget(QLabel("Teclas passam pelo amplificador"), 1)
             self.amp_check = ToggleSwitch()
@@ -834,11 +792,25 @@ class TrackPage(QWidget):
                                       "A bateria dos pads nunca passa pelo amplificador.")
             self.amp_check.toggled.connect(self._amp_toggled)
             row.addWidget(self.amp_check)
-            lay.addLayout(row)
-
+            side.proc.addLayout(row)
+        else:
+            self.tuner_btn.clicked.connect(lambda *_: self._toggle_tuner())
+            self.calib_btn = side_button("Calibrar ruído", "Com o instrumento plugado e as cordas abafadas, mede o "
+                                         "chiado da\nentrada por 2 s e ajusta os limiares do Gate e do Redutor de "
+                                         "Ruído.", checkable=False)
+            self.calib_btn.clicked.connect(self._start_calibration)
+            side.input_buttons.addWidget(self.calib_btn, 1)
+            self.mute_btn.setObjectName("sidemute")
+            self.mute_btn.clicked.connect(lambda on: self._set_mute(on))
+            # plugins VST3 da trilha (cadeia FX no fim: depois do reverb, antes do volume da trilha)
+            self.fx_line = FxLine(lambda: self.track().fx_chain, self._open_fx, "")
+            self.fx_line.label.hide()
+            self.fx_btn = self.fx_line.button
+            side.add_proc_extra(self.fx_line)
+            self.channel = ChannelStrip(self, accent)
+            side.proc.addWidget(self.channel)
         self.cab = CabPanel(EFFECT_BY_KEY["cab"], accent, self)
-        lay.addWidget(self.cab)
-        lay.addStretch(1)
+        side.proc.addWidget(self.cab)
         return side
 
     def track(self):
@@ -849,10 +821,16 @@ class TrackPage(QWidget):
         if hasattr(win, "open_fx"):
             win.open_fx("track", self.name)
 
+    def _toggle_tuner(self):
+        win = self.window()
+        if hasattr(win, "toggle_tuner"):
+            win.toggle_tuner(self.name)
+
     def set_compact(self, on):
         """Barra inferior aberta: o EQ/RTA sai da tela (continua disponível em janela)."""
+        self.compact = on
         a = self.analyzer
-        if a is not None and a.dialog is None:
+        if a is not None and a.float_win is None:
             a.setVisible(not on)
 
     def _amp_toggled(self, on):
@@ -864,12 +842,27 @@ class TrackPage(QWidget):
         self.track().set_param("track", key, value)
         self._update_mute_label()
 
+    def _set_mute(self, on):
+        self.track().set_param("track", "mute", bool(on))
+        self._update_mute_label()
+
     def _update_mute_label(self):
-        v = self.track().values["track"]
-        muted = v["volume"] <= -59.9 or not v["on"]
-        self.mute_label.setText("⚠ trilha muda (volume no mínimo)" if v["volume"] <= -59.9 and v["on"]
-                                else ("⚠ trilha desligada" if muted else ""))
-        self.mute_label.setVisible(bool(self.mute_label.text()))
+        t = self.track()
+        v = t.values["track"]
+        if not v["on"]:
+            txt = "⚠ trilha desligada"
+        elif v.get("mute"):
+            txt = "⚠ trilha no MUDO"
+        elif t.tuner_mute:
+            txt = "Afinando: trilha sem som até fechar o afinador"
+        elif v["volume"] <= -59.9:
+            txt = "⚠ trilha muda (volume no mínimo)"
+        else:
+            txt = ""
+        self.mute_label.setText(txt)
+        self.mute_label.setVisible(bool(txt))
+        if self.mute_btn is not None:
+            self.mute_btn.setText("MUDO" if v.get("mute") else "Mudo")
 
     def refresh(self):
         v = self.track().values["track"]
@@ -878,6 +871,8 @@ class TrackPage(QWidget):
         self.enabled.blockSignals(False)
         for key, k in self.track_knobs.items():
             k.setValue(v[key])
+        if self.mute_btn is not None:
+            self.mute_btn.setChecked(bool(v.get("mute")))
         self._update_mute_label()
         self.rig.refresh()
         self.cab.refresh()
@@ -899,8 +894,10 @@ class TrackPage(QWidget):
         if self.name == "pads":          # teclas/bateria que saem direto (sem a trilha)
             pout = max(pout, self.engine.sf_peak)
             self.engine.sf_peak = 0.0
+        self.last_meters = (pin, pout)     # a aba Palco mostra os mesmos números (sem ler o motor de novo)
         self.m_in.push(pin)
         self.m_out.push(pout)
+        self.clip.push(pin >= CLIP_LEVEL)
         if self.channel is not None and self.isVisible():
             self.channel.sync()
         if self._calib is not None:
@@ -917,7 +914,7 @@ class TrackPage(QWidget):
             return
         self._calib = []
         self.calib_btn.setEnabled(False)
-        self.calib_btn.setText("Medindo… não toque")
+        self.calib_btn.setText("Medindo…")
 
     def _finish_calibration(self):
         peaks = self._calib[CALIB_SKIP:]

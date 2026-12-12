@@ -4,7 +4,7 @@ instruments.py: knobs/botões/pads e os atalhos `free_map`).
 Cada controle mapeável tem um identificador estável (o mesmo da propriedade Qt "ctrl_id" das telas):
     "<trilha>/<efeito>/<parâmetro>"   trilha = guitar, bass ou vocal (ex.: "guitar/delay/mix")
     "<trilha>/<efeito>/on"            liga/desliga do pedal
-    "<trilha>/track/on|volume|pan…"   a trilha (Vocal também mute, phase e plug_pos)
+    "<trilha>/track/on|mute|tuner|volume|pan…"   a trilha (Vocal também phase, talk e plug_pos)
     "<trilha>/preset/prev|next"       preset anterior/próximo da aba
     "fx/<cadeia>/<n>/on|mix"          plugin n (1-4) de uma cadeia FX (L1-L4, master, guitar, bass, vocal)
     "fx/<cadeia>/<n>/param:<nome>"    parâmetro interno do plugin (nome do parâmetro no plugin)
@@ -41,7 +41,8 @@ SKIP = {("amp", "model")}
 # quanto quiser); "que trava" manda alto num toque e 0 no seguinte (cada mensagem alterna). O tipo fica no
 # mapeamento ("latch": True); sem o campo (mapeamentos antigos) é momentâneo. Vale também no Pad/Piano.
 MIX_PARAM = Param("mix", "Mix", 0, 100, 100, "%")
-TRACK_TOGGLE_NAMES = {"on": "Liga/desliga", "mute": "Mudo", "phase": "Inverter fase", "talk": "Modo fala"}
+TRACK_TOGGLE_NAMES = {"on": "Liga/desliga", "mute": "Mudo", "phase": "Inverter fase", "talk": "Modo fala",
+                      "tuner": "Afinador"}
 
 
 # ------------------------------------------------------------------ o que cada id controla
@@ -102,7 +103,7 @@ def target_info(tid):
                         label=f"{tname} › {'preset anterior' if key == 'prev' else 'próximo preset'}")
         return None
     if effect == "track":
-        if key == "on" or (track == "vocal" and key in TRACK_SWITCHES):
+        if key in ("on", "mute", "tuner") or (track == "vocal" and key in TRACK_SWITCHES):
             return dict(base, kind="switch", param=None, label=f"{tname} › trilha › {TRACK_TOGGLE_NAMES[key]}")
         p = track_param(track, effect, key)
         if p is None:
@@ -143,9 +144,9 @@ def kinds_for(tid):
 
 def track_targets(track):
     """Todos os ids mapeáveis de uma trilha (na ordem da tela)."""
-    out = [f"{track}/track/on"]
+    out = [f"{track}/track/on", f"{track}/track/mute", f"{track}/track/tuner"]
     if track == "vocal":
-        out += ["vocal/track/mute", "vocal/track/phase", "vocal/track/talk"]
+        out += ["vocal/track/phase", "vocal/track/talk"]
     for p in (VOCAL_TRACK_PARAMS if track == "vocal" else TRACK_PARAMS):
         out.append(f"{track}/track/{p.key}")
     if track == "vocal":
@@ -283,6 +284,7 @@ class ControlMap:
         self.engine = engine
         self.wake = None                 # chamado (de qualquer thread) quando há algo para aplicar
         self.on_preset = lambda track, d: None      # preset anterior/próximo (precisa da tela)
+        self.on_tuner = lambda track: None          # abre/fecha o afinador nessa entrada (precisa da tela)
         self.on_applied = lambda tids: None
         self._lock = threading.Lock()
         self._pending = {}               # chave -> (tid, entry, tipo, valor)
@@ -373,7 +375,9 @@ class ControlMap:
             self.on_preset(info["track"], -1 if key == "prev" else 1)
             return True
         if info["kind"] == "switch":
-            if effect == "track":
+            if effect == "track" and key == "tuner":
+                self.on_tuner(info["track"])
+            elif effect == "track":
                 on = not bool(track.values["track"].get(key, False))
                 if hasattr(track, "set_switch"):
                     track.set_switch(key, on)
@@ -403,6 +407,8 @@ class ControlMap:
             return chains[n - 1] if 1 <= n <= len(chains) else None
         if chain_id == "master":
             return getattr(e, "master_chain", None)
+        if chain_id in ("bus_pad", "bus_drums"):              # canais Pad contínuo e Pads
+            return getattr(e, "bus_chains", {}).get(chain_id[4:])
         t = getattr(e, "tracks", {}).get(chain_id)
         return getattr(t, "fx_chain", None)
 

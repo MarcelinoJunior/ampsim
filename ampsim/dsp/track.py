@@ -25,6 +25,7 @@ def default_values():
         vals[e.key]["on"] = False
     vals["track"] = {p.key: p.default for p in TRACK_PARAMS}
     vals["track"]["on"] = True
+    vals["track"]["mute"] = False     # botão Mudo da trilha (a trilha continua processando, só não sai som)
     vals["track"]["use_amp"] = True   # False: pula amp/gabinete/pedais de entrada (aba Teclas)
     vals["nam"]["file"] = ""          # nome da captura (sem .nam)
     vals["vst"]["path"] = ""          # caminho do .vst3
@@ -43,6 +44,7 @@ class TrackDSP:
         self.ir_path = None
         self.ir_error = None
         self._ir_data = None          # IR original (antes de reamostrar) para trocar de fs
+        self.tuner_mute = False       # o afinador está aberto nesta trilha e pediu silêncio (não vai para a sessão)
         self.nam = None               # NamModel ativo (trocado atomicamente pela UI)
         self.nam_error = None
         self.nam_gain = (1.0, 1.0)
@@ -98,6 +100,11 @@ class TrackDSP:
     def set_on(self, effect, on):
         self.values[effect]["on"] = bool(on)
         self._update(effect)
+
+    def set_tuner_mute(self, on):
+        """Silêncio enquanto afina (com rampa): os efeitos continuam rodando e nenhum ajuste da trilha muda."""
+        self.tuner_mute = bool(on)
+        self._update("track")
 
     def get_state(self):
         from ..audio.vst import portable_ref
@@ -258,7 +265,9 @@ class TrackDSP:
         D[Ly.T_ON] = 1.0 if v["on"] else 0.0
         D[Ly.T_AMP] = 1.0 if v.get("use_amp", True) else 0.0
         D[Ly.T_INGAIN] = db(v["input_gain"])
-        D[Ly.T_VOL] = db(v["volume"]) if v["volume"] > -59.9 else 0.0
+        live = not v.get("mute") and not self.tuner_mute
+        D[Ly.T_VOL] = db(v["volume"]) if v["volume"] > -59.9 and live else 0.0
+        D[Ly.T_SMOOTH] = onepole_coef(fs, 0.015)
         p = (v["pan"] + 100.0) / 200.0 * (math.pi / 2)        # pan de potência constante
         D[Ly.T_PANL] = math.cos(p) * math.sqrt(2)
         D[Ly.T_PANR] = math.sin(p) * math.sqrt(2)

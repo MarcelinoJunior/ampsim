@@ -1,15 +1,17 @@
 """Curvas de EQ e analisador de espectro (RTA) para as abas de guitarra/baixo e o pad contínuo."""
+import base64
 import dataclasses
 import math
 import time
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QByteArray, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
     QVBoxLayout, QWidget,
 )
+from shiboken6 import isValid
 
 from ..audio.engine import RTA_N
 from ..dsp.filters import biquad
@@ -23,6 +25,10 @@ GRID_F = (50, 100, 200, 500, 1000, 2000, 5000, 10000)
 RTA_TOP, RTA_BOTTOM = -6.0, -90.0        # faixa do RTA na tela (dB)
 RTA_TILT = 3.0                           # dB por oitava em torno de 1 kHz: música (e ruído rosa) fica "reta"
 RTA_MS = 33                              # ritmo do analisador
+FLOAT_TEXT = "⇱ Abrir em janela"
+FLOAT_TIP = "Abre numa janela própria (dá para levar para outro monitor). Fechar a janela fixa de volta aqui."
+DOCK_TEXT = "⇲ Fixar embaixo"
+DOCK_TIP = "Fecha a janela e fixa de volta na tela principal"
 
 
 def _fx(f, x0, w):
@@ -416,6 +422,75 @@ class EqGraph(QWidget):
             self.bandMoved.emit(i, 0.0)
 
 
+class FloatWindow(QWidget):
+    """Janela própria de verdade: aparece na barra de tarefas, vai para outro monitor, maximiza e pode ficar atrás da
+    principal (ou sempre na frente, se a pessoa marcar). Fechar é o mesmo que fixar de volta (on_close)."""
+
+    def __init__(self, title, content, on_close, geometry=None, pinned=False, w=900, h=420):
+        super().__init__(None, Qt.Window)
+        self.setObjectName("floatwin")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setWindowTitle(title)
+        self.on_close = on_close
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(8, 6, 8, 8)
+        lay.setSpacing(4)
+        top = QHBoxLayout()
+        top.addStretch(1)
+        self.pin = QCheckBox("Sempre na frente")
+        self.pin.setFocusPolicy(Qt.NoFocus)
+        self.pin.setToolTip("Mantém esta janela por cima das outras, mesmo clicando na janela principal")
+        self.pin.toggled.connect(self._pin)
+        top.addWidget(self.pin)
+        lay.addLayout(top)
+        lay.addWidget(content, 1)
+        self.resize(w, h)
+        if geometry:
+            try:
+                self.restoreGeometry(QByteArray(base64.b64decode(geometry.encode("ascii"), validate=True)))
+            except (ValueError, AttributeError):
+                pass                                 # sessão estragada: abre no tamanho padrão
+        if pinned:
+            self.pin.setChecked(True)
+
+    def _pin(self, on):
+        was_visible = self.isVisible()
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, bool(on))
+        if was_visible:
+            self.show()                              # trocar essa opção esconde a janela
+
+    def closeEvent(self, e):
+        if self.on_close is not None:
+            on_close, self.on_close = self.on_close, None
+            on_close()
+        super().closeEvent(e)
+
+    def dispose(self):
+        """O conteúdo já voltou para o lugar dele."""
+        self.on_close = None
+        self.close()
+        self.deleteLater()
+
+    def geometry_text(self):
+        return base64.b64encode(bytes(self.saveGeometry())).decode("ascii")
+
+
+def window_state(win):
+    """O que a sessão guarda de um conteúdo que pode estar em janela."""
+    if win is None:
+        return {"janela": False}
+    return {"janela": True, "geometria": win.geometry_text(), "na_frente": win.pin.isChecked()}
+
+
+def open_saved_window(owner, st):
+    """Sessão salva com o conteúdo em janela: abre de novo (depois de a janela principal aparecer)."""
+    if not isinstance(st, dict) or st.get("janela") is not True:
+        return
+    geom = st.get("geometria") if isinstance(st.get("geometria"), str) else None
+    pinned = st.get("na_frente") is True
+    QTimer.singleShot(0, lambda: isValid(owner) and owner.set_window(True, geom, pinned))
+
+
 class TrackAnalyzer(QFrame):
     """Guitarra/baixo: EQ gráfico (o pedal Equalizador, arrastando os pontos) + RTA entrada/saída."""
 
@@ -453,8 +528,8 @@ class TrackAnalyzer(QFrame):
             head.addWidget(w)
         head.addStretch(1)
         self.graph_tip = "Arraste os pontos para mexer no Equalizador · duplo-clique zera a banda"
-        self.float_btn = QPushButton("⇱ Janela")
-        self.float_btn.setToolTip("Abrir o analisador numa janela separada (feche para voltar aqui)")
+        self.float_btn = QPushButton(FLOAT_TEXT)
+        self.float_btn.setToolTip(FLOAT_TIP)
         self.float_btn.setFocusPolicy(Qt.NoFocus)
         self.float_btn.clicked.connect(self._toggle_window)
         head.addWidget(self.float_btn)
@@ -463,7 +538,7 @@ class TrackAnalyzer(QFrame):
         self.graph.setToolTip(self.graph_tip)
         self.graph.bandMoved.connect(self._band_moved)
         lay.addWidget(self.graph, 1)
-        self.dialog = None
+        self.float_win = None
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.timer.start(RTA_MS)
@@ -514,23 +589,18 @@ class TrackAnalyzer(QFrame):
         g.update()
 
     def _tick(self):
-        claim = self.page.engine.rta_claim           # a aba Equalizador está usando o analisador do motor
-        busy = claim is not None and claim != self.page.name
+        eng = self.page.engine
+        tap = eng.track_taps[self.page.name]
         if not self.isVisible():
-            if self.page.engine.rta_track == self.page.name and claim is None:
-                self.page.engine.rta_track = None
+            tap.on = False
             return
         v = self.track().values["eq"]
         sig = tuple(sorted(v.items()))
         if sig != getattr(self, "_eq_sig", None):    # knobs do pedal mudaram: redesenha a curva
             self._eq_sig = sig
             self.refresh()
-        eng = self.page.engine
-        want = not busy and self.isVisible() and (self.show_rta.isChecked() or self.show_in.isChecked())
-        if want:
-            eng.rta_track = self.page.name
-        elif eng.rta_track == self.page.name and claim is None:
-            eng.rta_track = None
+        want = self.show_rta.isChecked() or self.show_in.isChecked()
+        tap.on = want
         if not want or eng.stream is None:
             if self.graph.rta_out is not None or self.graph.rta_in is not None:
                 self.graph.rta_out = self.graph.rta_in = self.graph.rta_peak = None
@@ -539,37 +609,43 @@ class TrackAnalyzer(QFrame):
         if self.spec_out is None or self.spec_out.fs != eng.fs:
             self.spec_out, self.spec_in = Spectrum(eng.fs), Spectrum(eng.fs)
         g = self.graph
-        g.rta_out = ((self.spec_out.freqs, self.spec_out.update(eng.rta_out, eng.rta_pos_out))
+        g.rta_out = ((self.spec_out.freqs, self.spec_out.update(tap.out, tap.pos_out))
                      if self.show_rta.isChecked() else None)
         g.rta_peak = (self.spec_out.freqs, self.spec_out.peak) if self.show_rta.isChecked() else None
-        g.rta_in = ((self.spec_in.freqs, self.spec_in.update(eng.rta_in, eng.rta_pos_in))
+        g.rta_in = ((self.spec_in.freqs, self.spec_in.update(tap.inp, tap.pos_in))
                     if self.show_in.isChecked() else None)
         g.update()
 
     # ---------------------------------------------------------------- janela separada
     def _toggle_window(self):
-        if self.dialog is None:
-            self._dock_parent = self.parentWidget()
-            self._dock_layout = self._dock_parent.layout()
-            self._dock_index = self._dock_layout.indexOf(self)
-            d = QDialog(self.window())
-            d.setWindowTitle("EQ e RTA — " + {"guitar": "Guitarra", "bass": "Baixo"}.get(self.page.name, ""))
-            d.resize(900, 420)
-            QVBoxLayout(d).addWidget(self)
-            d.finished.connect(lambda _: self._dock())
-            self.dialog = d
-            self.float_btn.setText("⇲ Encaixar")
-            d.show()
+        self.set_window(self.float_win is None)
+
+    def set_window(self, on, geometry=None, pinned=False):
+        """Abre o analisador numa janela própria (on) ou fixa de volta na aba da trilha."""
+        if bool(on) == (self.float_win is not None):
+            return
+        if on:
+            self._home = self.parentWidget().layout()
+            self._home_index = self._home.indexOf(self)
+            self.float_win = FloatWindow("EQ e RTA — " + {"guitar": "Guitarra", "bass": "Baixo"}[self.page.name], self,
+                                         lambda: self.set_window(False), geometry, pinned, 900, 420)
+            self.float_btn.setText(DOCK_TEXT)
+            self.float_btn.setToolTip(DOCK_TIP)
+            self.float_win.show()
             self.show()
         else:
-            self.dialog.close()
+            w, self.float_win = self.float_win, None
+            self._home.insertWidget(self._home_index, self, 1)
+            self.float_btn.setText(FLOAT_TEXT)
+            self.float_btn.setToolTip(FLOAT_TIP)
+            self.setVisible(not self.page.compact)
+            w.dispose()
 
-    def _dock(self):
-        d, self.dialog = self.dialog, None
-        self._dock_layout.insertWidget(self._dock_index, self, 1)
-        self.float_btn.setText("⇱ Janela")
-        self.show()
-        d.deleteLater()
+    def get_state(self):
+        return window_state(self.float_win)
+
+    def load_state(self, st):
+        open_saved_window(self, st)
 
 
 class PadEqDialog(QDialog):

@@ -2,12 +2,12 @@
 
 Layout (igual às abas Guitarra/Baixo):
     centro: pedais em quatro fileiras (Afinação, Limpeza, Voz, Ambiente) e a curva do filtro + EQ
-    direita: trilha (liga, mudo, fase, modo fala, entrada, volume, pan, medidores, clip) e os plugins VST3 (FX)
+    direita: a trilha (ui/track_side.py): entrada, processamento e saída, igual nas três abas
 
 Cada controle tem um identificador estável "vocal/<efeito>/<parâmetro>" (propriedade Qt "ctrl_id" e
 VocalPage.controls_by_id), usado pelo mapeamento MIDI (midi_map.py; botão direito "Mapear controle físico…",
 ui/ctl_map_ui.py). Os liga/desliga dos efeitos são "vocal/<efeito>/on"; os da trilha são "vocal/track/on",
-"vocal/track/mute", "vocal/track/phase" e "vocal/track/talk".
+"vocal/track/mute", "vocal/track/phase", "vocal/track/talk" e "vocal/track/tuner".
 """
 import math
 import time
@@ -15,23 +15,24 @@ import time
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QPushButton,
-    QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QScrollArea, QSizePolicy, QVBoxLayout,
+    QWidget,
 )
 
 from .. import storage
 from ..dsp.vocal import PLUG_POS_PARAM, VOCAL_EFFECT_BY_KEY, VOCAL_TRACK_PARAMS, latency_note
 from ..presets import FACTORY
-from .icons import icon
-from .panels import EffectPanel, _VLabel, _combo, _small
+from .panels import ChannelStrip, EffectPanel, _VLabel, _combo, _small
 from .theme import ACCENT, C
-from .widgets import Knob, Meter, ToggleSwitch, find_data
+from .track_side import TrackSide, side_button
+from .widgets import find_data
 
 ROWS = (("Afinação", ("tune", "harmony")),
         ("Limpeza", ("hpf", "gate", "deess")),
         ("Voz", ("comp", "eq")),
         ("Ambiente", ("double", "delay", "reverb")))
-CLIP_HOLD_S = 1.5
+GAIN_TIP = ("Ganho: cante forte e ajuste a Entrada (ou o ganho da placa) até o medidor chegar perto do amarelo sem "
+            "acender o CLIP.\nMicrofonia: abaixe o Volume ou o retorno, não a Entrada.")
 SIGNAL_FLOOR = 10 ** (-70 / 20)     # entrada abaixo de -70 dBFS: sem sinal (cabo solto, mic mudo na placa)
 SIGNAL_HOLD_S = 1.0
 
@@ -39,11 +40,6 @@ SIGNAL_HOLD_S = 1.0
 def e_running(page):
     """O áudio está ligado (sem áudio não há sinal para o gate abrir)."""
     return bool(getattr(page.engine, "running", False))
-
-TOGGLE_ON = (f"QPushButton {{ background: {C['red']}; border: 1px solid #ff8a96; color: white; "
-             "font-weight: 800; border-radius: 6px; padding: 4px 8px; }")
-TOGGLE_PHASE_ON = (f"QPushButton {{ background: {C['card']}; border: 1px solid {C['accent']}; color: {C['accent']}; "
-                   "font-weight: 700; border-radius: 6px; padding: 4px 8px; }")
 
 
 def ctrl_id(effect, key):
@@ -207,7 +203,6 @@ class VocalPage(QWidget):
         self.engine = engine
         self.panels = []
         self.controls_by_id = {}
-        self._clip_until = 0.0
         self._tick = 0
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -317,111 +312,77 @@ class VocalPage(QWidget):
         tune.controls["key"].currentIndexChanged.connect(lambda *_: self._sync_key_note())
 
     def _build_side(self, accent):
-        side = QFrame()
-        side.setObjectName("side")
-        side.setFixedWidth(262)
-        lay = QVBoxLayout(side)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(8)
-        head = QHBoxLayout()
-        hi = QLabel()
-        hi.setPixmap(icon("mic", C["text"], 18).pixmap(18, 18))
-        head.addWidget(hi)
-        t = QLabel("Trilha do Vocal")
-        t.setObjectName("h2")
-        head.addWidget(t, 1)
-        self.enabled = ToggleSwitch()
+        side = TrackSide("Trilha do Vocal", "mic", VOCAL_TRACK_PARAMS, accent)
+        self.side = side
+        self.enabled = side.enabled
         self.enabled.setToolTip("Liga/desliga o microfone (a trilha começa desligada)")
         self.enabled.toggled.connect(lambda on: self._switch("on", on))
         self._register(ctrl_id("track", "on"), self.enabled)
-        head.addWidget(self.enabled)
-        lay.addLayout(head)
-        self.input_label = _small()
-        self.input_label.setWordWrap(True)
-        lay.addWidget(self.input_label)
-        self.mute_label = QLabel("")
-        self.mute_label.setObjectName("bad")
-        self.mute_label.setWordWrap(True)
-        lay.addWidget(self.mute_label)
+        self.input_label, self.mute_label = side.input_label, side.mute_label
+        self.m_in, self.m_out, self.clip = side.m_in, side.m_out, side.clip
+        self.track_knobs = side.knobs
+        side.knobs["input_gain"].setToolTip(GAIN_TIP)
+        self.m_in.setToolTip(GAIN_TIP)
+        for key, k in self.track_knobs.items():
+            k.valueChanged.connect(lambda v, key=key: self._track_param(key, v))
+            self._register(ctrl_id("track", key), k)
 
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        self.mute_btn = QPushButton("Mudo")
-        self.mute_btn.setCheckable(True)
-        self.mute_btn.setFocusPolicy(Qt.NoFocus)
-        self.mute_btn.setToolTip("Silencia a voz sem desligar o microfone (os medidores continuam). Atalho: Alt+V")
-        self.mute_btn.clicked.connect(lambda on: self._switch("mute", on))
-        self._register(ctrl_id("track", "mute"), self.mute_btn)
-        row.addWidget(self.mute_btn, 1)
-        self.phase_btn = QPushButton("Ø Inverter fase")
-        self.phase_btn.setCheckable(True)
-        self.phase_btn.setFocusPolicy(Qt.NoFocus)
-        self.phase_btn.setToolTip("Inverte a polaridade do microfone (use se a voz ficar fina somada a outro "
-                                  "microfone ou ao retorno)")
+        self.tuner_btn = side.tuner_btn
+        self.tuner_btn.setToolTip("Afinador de instrumento, para um violão ligado no canal do microfone.\n"
+                                  "A afinação da voz fica no pedal Autotune.")
+        self.tuner_btn.clicked.connect(lambda *_: self._toggle_tuner())
+        self._register(ctrl_id("track", "tuner"), self.tuner_btn)
+        self.phase_btn = side_button("Ø Fase", "Inverte a polaridade do microfone (use se a voz ficar fina somada a "
+                                               "outro microfone ou ao retorno)")
         self.phase_btn.clicked.connect(lambda on: self._switch("phase", on))
         self._register(ctrl_id("track", "phase"), self.phase_btn)
-        row.addWidget(self.phase_btn, 1)
-        lay.addLayout(row)
-        self.talk_btn = QPushButton("Modo fala")
-        self.talk_btn.setCheckable(True)
-        self.talk_btn.setFocusPolicy(Qt.NoFocus)
-        self.talk_btn.setToolTip("Para falar entre as músicas: tira na hora o autotune, a harmonia, a dobra, o delay "
-                                 "e o reverb,\nsem perder os ajustes. Aperte de novo para voltar a cantar. Dá para "
-                                 "mapear num pedal (botão direito).")
-        self.talk_btn.clicked.connect(lambda on: self._switch("talk", on))
-        self._register(ctrl_id("track", "talk"), self.talk_btn)
-        lay.addWidget(self.talk_btn)
-
-        card = QFrame()
-        card.setObjectName("card")
-        kl = QHBoxLayout(card)
-        kl.setContentsMargins(4, 8, 4, 4)
-        kl.setSpacing(0)
-        self.track_knobs = {}
-        for p in VOCAL_TRACK_PARAMS:
-            k = Knob(p, accent, size="medium")
-            k.valueChanged.connect(lambda v, key=p.key: self._track_param(key, v))
-            self.track_knobs[p.key] = k
-            self._register(ctrl_id("track", p.key), k)
-            kl.addWidget(k, 1)
-        lay.addWidget(card)
-
-        meters = QGridLayout()
-        meters.setHorizontalSpacing(8)
-        meters.setVerticalSpacing(4)
-        self.m_in, self.m_out = Meter(horizontal=True), Meter(horizontal=True)
-        for r, (lab, m) in enumerate((("Entrada", self.m_in), ("Saída", self.m_out))):
-            m.setFixedSize(140, 8)
-            meters.addWidget(_small(lab), r, 0)
-            meters.addWidget(m, r, 1)
-        self.clip_label = QLabel("CLIP")
-        self.clip_label.setToolTip("Acende quando a entrada passou do máximo: abaixe o ganho na placa de som "
-                                   "(ou o knob Entrada)")
-        self.clip_label.setAlignment(Qt.AlignCenter)
-        self.clip_label.setFixedWidth(36)
-        meters.addWidget(self.clip_label, 0, 2)
-        lay.addLayout(meters)
-        self._set_clip(False)
+        side.input_buttons.addWidget(self.phase_btn, 1)
 
         from .plugin_slot import FxLine
-        self.fx_line = FxLine(lambda: self.track().fx_chain, self._open_fx, "Plugins")
-        lay.addWidget(self.fx_line)
+        self.fx_line = FxLine(lambda: self.track().fx_chain, self._open_fx, "")
+        self.fx_line.label.hide()
         self.fx_btn = self.fx_line.button
-        lay.addWidget(_small("Os plugins entram:"))
+        side.add_proc_extra(self.fx_line)
+        self.channel = ChannelStrip(self, accent, vocal=True)
+        self.channel.register(self._install_only, "vocal")
+        side.proc.addWidget(self.channel)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(_small("Plugins entram:"))
         self.plug_pos = _combo()
         self.plug_pos.addItems(PLUG_POS_PARAM.choices)
+        self.plug_pos.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)     # texto longo não alarga
+        self.plug_pos.setMinimumContentsLength(8)
         self.plug_pos.setToolTip("Antes: o plugin recebe a voz limpa (ex.: EQ) e a harmonia/dobra/delay/reverb "
                                  "vêm depois.\nNo fim: depois de toda a cadeia (ex.: um reverb próprio).")
         self.plug_pos.currentIndexChanged.connect(lambda i: self._track_param("plug_pos", float(i)))
         self._register(ctrl_id("track", "plug_pos"), self.plug_pos)
-        lay.addWidget(self.plug_pos)
-        tip = _small("Ganho: cante forte e ajuste a Entrada (ou o ganho da placa) até o medidor chegar perto do "
-                     "amarelo sem acender o CLIP. Microfonia: abaixe o Volume ou o retorno, não a Entrada.")
-        tip.setWordWrap(True)
-        lay.addSpacing(6)
-        lay.addWidget(tip)
-        lay.addStretch(1)
+        row.addWidget(self.plug_pos, 1)
+        side.proc.addLayout(row)
+        self.talk_btn = side_button("Modo fala", "Para falar entre as músicas: tira na hora o autotune, a harmonia, a "
+                                    "dobra, o delay e o reverb,\nsem perder os ajustes. Aperte de novo para voltar a "
+                                    "cantar. Dá para mapear num pedal (botão direito).")
+        self.talk_btn.clicked.connect(lambda on: self._switch("talk", on))
+        self._register(ctrl_id("track", "talk"), self.talk_btn)
+        side.proc.addWidget(self.talk_btn)
+
+        self.mute_btn = side.mute_btn
+        self.mute_btn.setObjectName("sidemute")
+        self.mute_btn.setToolTip("Silencia a voz sem desligar o microfone (os medidores continuam). Atalho: Alt+V")
+        self.mute_btn.clicked.connect(lambda on: self._switch("mute", on))
+        self._register(ctrl_id("track", "mute"), self.mute_btn)
         return side
+
+    @staticmethod
+    def _install_only(w, cid):
+        """Botão direito nos knobs do canal: o id é o do pedal, que continua sendo o controle da aba."""
+        from .ctl_map_ui import install
+        install(w, cid)
+
+    def _toggle_tuner(self):
+        win = self.window()
+        if hasattr(win, "toggle_tuner"):
+            win.toggle_tuner("vocal")
 
     # ------------------------------------------------------------------ trilha
     def track(self):
@@ -468,6 +429,8 @@ class VocalPage(QWidget):
             txt = "Microfone desligado (ligue no botão acima)"
         elif v["mute"]:
             txt = "⚠ voz no MUDO"
+        elif self.track().tuner_mute:
+            txt = "Afinando: trilha sem som até fechar o afinador"
         elif v["volume"] <= -59.9:
             txt = "⚠ trilha muda (volume no mínimo)"
         elif v.get("talk"):
@@ -483,9 +446,6 @@ class VocalPage(QWidget):
     def _style_buttons(self):
         v = self.track().values["track"]
         self.mute_btn.setText("MUDO" if v["mute"] else "Mudo")
-        self.mute_btn.setStyleSheet(TOGGLE_ON if v["mute"] else "")
-        self.phase_btn.setStyleSheet(TOGGLE_PHASE_ON if v["phase"] else "")
-        self.talk_btn.setStyleSheet(TOGGLE_PHASE_ON if v.get("talk") else "")
 
     def _sync_key_note(self):
         """Aviso da Harmonia: sem tom ela usa intervalos fixos, que nem sempre são as notas da música."""
@@ -543,27 +503,18 @@ class VocalPage(QWidget):
         self.warn_label.setVisible(bool(txt))
         self.intro.setVisible(not self._compact or bool(txt))
 
-    def _set_clip(self, on):
-        self.clip_label.setStyleSheet(
-            f"background: {C['red']}; color: white; font-weight: 800; font-size: 7.5pt; border-radius: 4px;"
-            if on else f"background: {C['card']}; color: {C['faint']}; font-weight: 700; font-size: 7.5pt; "
-                       f"border: 1px solid {C['border2']}; border-radius: 4px;")
-
     def update_meters(self):
         t = self.track()
         pin, pout = t.meters()
         gr, ds, gate_open, clip = t.dyn_meters()
         self.last_dyn = (gr, ds)        # a janela "Vocal — efeitos" da mesa mostra os mesmos números
+        self.last_meters = (pin, pout)  # e a aba Palco, os medidores
         self.m_in.push(pin)
         self.m_out.push(pout)
         now = time.monotonic()
-        if clip:
-            self._clip_until = now + CLIP_HOLD_S
-        lit = now < self._clip_until
-        if lit != getattr(self, "_clip_lit", None):
-            self._clip_lit = lit
-            self._set_clip(lit)
+        self.clip.push(clip)
         if self.isVisible():
+            self.channel.sync()
             self.comp_gr.push(gr)
             self.deess_gr.push(ds)
             self.tuner_view.push(t.tuner() if t.on else None, t.tune_active(), t.tune_latency_ms())

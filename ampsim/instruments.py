@@ -242,6 +242,10 @@ DEFAULT_PAD_PRESET = "Worship Moderno"
 
 # pad contínuo (banco B): tom de cada pad e timbre
 KEY_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+# o que as teclas do controlador fazem (aba Palco): tocam o piano, escolhem o tom do pad contínuo ou nada
+KEYS_MODES = (("piano", "Tocam o piano"), ("pad", "Escolhem o tom do pad contínuo"),
+              ("off", "Não tocam (só pads e botões)"))
+KEYS_MODE_IDS = tuple(k for k, _ in KEYS_MODES)
 PAD_B_CHOICES = KEY_NAMES + ("Parar",)
 DEFAULT_PAD_KEYS = ["C", "D", "E", "F", "G", "A", "B", "Parar"]
 CONT_PAD_SOUNDS = ("Pad Halo", "Pad Atmosfera", "Pad Quente", "Pad Vozes", "Pad Cristal", "Pad Órgão",
@@ -466,6 +470,7 @@ class Instruments:
         self.pad_preset = DEFAULT_PAD_PRESET
         self.layer_eq = [dict(DEFAULT_CH_EQ) for _ in range(MAX_LAYERS)]    # EQ de cada camada (aba Equalizador)
         self.master_eq = dict(DEFAULT_CH_EQ)  # EQ do Master: é da saída, fica só na sessão (como a FX do Master)
+        self.drums_eq = dict(DEFAULT_CH_EQ)   # EQ do canal Pads (bateria): da mesa, só na sessão
         self.pad_sounds = list(PAD_PRESETS[DEFAULT_PAD_PRESET])
         self.pad_keys = list(DEFAULT_PAD_KEYS)
         self.cont_sound = "Pad Halo"
@@ -511,6 +516,7 @@ class Instruments:
         self.on_monitor = lambda kind, ch, num, val: None
         self.on_control = lambda func, val: None
         self.cont_key = None                 # tom do pad contínuo ativo
+        self.keys_mode = "piano"             # teclas do controlador (KEYS_MODES); fica só na sessão
         self._cp = {}                        # canal -> [nível atual, alvo, notas]
         self._lfo_phase = 0.0                # balanço do pad contínuo (CONT_PAD_LFO)
         self._cp_next = 0
@@ -610,6 +616,10 @@ class Instruments:
     def master_chain(self):
         return getattr(self.engine, "master_chain", None)
 
+    def bus_chain(self, bus):
+        """Cadeia FX do canal "pad" (Pad contínuo) ou "drums" (Pads), ou None."""
+        return getattr(self.engine, "bus_chains", {}).get(bus)
+
     def clear_layer_chains(self):
         for chain in getattr(self.engine, "layer_chains", ()):
             if chain.slots:
@@ -634,8 +644,10 @@ class Instruments:
     def _plugin_states(self):
         chains = getattr(self.engine, "layer_chains", None)
         mc = self.master_chain
+        buses = getattr(self.engine, "bus_chains", {})
         return dict(layer_chains=[c.to_list() for c in chains] if chains else [],
-                    master_chain=mc.to_list() if mc is not None else [])
+                    master_chain=mc.to_list() if mc is not None else [],
+                    bus_chains={b: c.to_list() for b, c in buses.items()})
 
     def _load_plugin_states(self, st):
         """Plugins das camadas (vêm com o timbre/preset) e do Master (só a sessão). Carregam na thread dos
@@ -655,6 +667,11 @@ class Instruments:
         msrc = st.get("master_chain", st.get("master_plugin"))
         if mc is not None and isinstance(msrc, (list, dict)):
             mc.apply(clean_chain(msrc))
+        bsrc = st.get("bus_chains")                     # canais Pad contínuo e Pads (só a sessão)
+        if isinstance(bsrc, dict):
+            for b, chain in getattr(self.engine, "bus_chains", {}).items():
+                if isinstance(bsrc.get(b), (list, dict)):
+                    chain.apply(clean_chain(bsrc[b]))
 
     def layer_sounds(self):
         """[(número, timbre, ligada)] de todas as camadas existentes."""
@@ -839,14 +856,17 @@ class Instruments:
         if eq is not None:
             eq.configure(self.pad_eq)
 
+    def _ch_eq(self, target):
+        return self.master_eq if target == "master" else self.drums_eq if target == "drums" else self.layer_eq[target]
+
     def set_channel_eq(self, target, **values):
-        """Muda o EQ de pista (aba Equalizador): target = 0-3 (camada) ou "master"."""
-        d = self.master_eq if target == "master" else self.layer_eq[target]
+        """Muda o EQ de pista (aba Equalizador): target = 0-3 (camada), "master" ou "drums" (canal Pads)."""
+        d = self._ch_eq(target)
         d.update(clean_ch_eq(dict(d, **values)))
         self.apply_channel_eq()
 
     def reset_channel_eq(self, target):
-        d = self.master_eq if target == "master" else self.layer_eq[target]
+        d = self._ch_eq(target)
         d.clear()
         d.update(DEFAULT_CH_EQ)
         self.apply_channel_eq()
@@ -857,6 +877,8 @@ class Instruments:
             for eq, v in zip(layer, self.layer_eq):
                 eq.configure(v)
             self.engine.master_eq.configure(self.master_eq)
+            if hasattr(self.engine, "drums_eq"):
+                self.engine.drums_eq.configure(self.drums_eq)
 
     def apply_fx(self):
         rot = 4.0 ** self.bend if self.pitch_func == PITCH_FUNCS[1] else 1.0
@@ -1428,6 +1450,17 @@ class Instruments:
                                 self.on_change()
                             self.pad_hit(i + bank * PAD_COUNT, d2)
                         return
+            if self.keys_mode != "piano":
+                # aba Palco: as teclas escolhem o tom do pad contínuo (qualquer oitava; o mesmo tom de novo
+                # para, como na tela) ou não tocam nada; pads e botões mapeados continuam valendo
+                if on and self.keys_mode == "pad":
+                    key = KEY_NAMES[d1 % 12]
+                    if key == self.cont_key:
+                        self.stop_cont_pad()
+                    else:
+                        self.start_cont_pad(key)
+                    self.on_change()
+                return
             if on:
                 self.key_on(d1, d2)
             else:
@@ -1694,8 +1727,9 @@ class Instruments:
                     extra_layers=[dict(x) for x in self.extra_layers],
                     pad_eq=dict(self.pad_eq), pitch_func=self.pitch_func,
                     layer_eq=[dict(e) for e in self.layer_eq], master_eq=dict(self.master_eq),
+                    drums_eq=dict(self.drums_eq),
                     metronome=dict(volume=self.engine.metronome.volume, beats=self.engine.metronome.beats),
-                    pad_follow=self.pad_follow,
+                    pad_follow=self.pad_follow, keys_mode=self.keys_mode,
                     midi_device=self.midi_device, device_maps=self._device_maps_state(),
                     **self._plugin_states())
 
@@ -1738,7 +1772,11 @@ class Instruments:
             self.layer_eq = [dict(DEFAULT_CH_EQ) for _ in range(MAX_LAYERS)]
         if isinstance(st.get("master_eq"), dict):
             self.master_eq = clean_ch_eq(st["master_eq"])
+        if isinstance(st.get("drums_eq"), dict):
+            self.drums_eq = clean_ch_eq(st["drums_eq"])
         self.apply_channel_eq()
+        if st.get("keys_mode") in KEYS_MODE_IDS:
+            self.keys_mode = st["keys_mode"]
         if st.get("pad_follow") in PAD_FOLLOW:
             self.pad_follow = st["pad_follow"]
             self._sync_vocal_key()

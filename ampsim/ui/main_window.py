@@ -17,7 +17,7 @@ from .. import sharing, storage, updater
 from ..version import version_text
 from ..audio import devices as dev
 from ..audio.hotplug import DeviceWatcher, audio_outputs, find_instrument_output, instrument_of
-from ..audio.engine import TRACKS
+from ..audio.engine import INPUT_SUM, TRACKS
 from ..midi import winmm
 from ..instruments import READY
 from .health import HealthDialog, style_badge
@@ -42,9 +42,9 @@ from .webserver_dialog import WebServerDialog
 from ..web.remote import Remote
 from .widgets import find_data
 
-TITLES = {"guitar": "Guitarra", "bass": "Baixo", "pads": "Pad/Piano", "vocal": "Vocal"}
+TITLES = {"guitar": "Guitarra", "bass": "Baixo", "pads": "Pad/Piano", "vocal": "Vocal", "palco": "Palco"}
 NO_MIDI = "(nenhum)"
-PAGE_ORDER = ("guitar", "bass", "pads", "vocal")
+PAGE_ORDER = ("guitar", "bass", "pads", "vocal", "palco")
 UPDATE_RETRY_MS = (30_000, 120_000, 600_000)     # sem internet ao abrir: tenta de novo depois de cada espera
 
 
@@ -128,7 +128,8 @@ class MainWindow(QMainWindow):
         self.inst = engine.instruments
         self.setWindowTitle(f"AmpSim {version_text()} — Live Performance")
         self.resize(1536, 800)
-        self._dock_by_page = {"guitar": True, "bass": True, "pads": False, "vocal": True}   # recolhida?
+        self._dock_by_page = {"guitar": True, "bass": True, "pads": False, "vocal": True,   # recolhida?
+                              "palco": True}
 
         # topo: barra de menus (Arquivo, Exibir), a barra superior e a faixa do mute geral
         head = QWidget()
@@ -168,17 +169,24 @@ class MainWindow(QMainWindow):
         vocal = VocalPage(engine, ACCENT)            # microfone (dsp/vocal.py)
         self.pages["vocal"] = vocal
         self.track_pages["vocal"] = vocal
+        self.tuner = None                            # janela do afinador (ui/tuner_window.py), criada ao abrir
+        # aba Palco: instrumento + pad contínuo + pads + mesa numa tela só (ui/palco_page.py)
+        from .palco_page import PalcoPage
+        self.palco = PalcoPage(self)
+        self.pages["palco"] = self.palco
         for name in PAGE_ORDER:
             self.tabs.addWidget(self.pages[name])
         self.ready_combo = self._build_ready_combo()
         for name in PAGE_ORDER:
-            combo = self.ready_combo if name == "pads" else self.pages[name].preset
+            combo = (self.ready_combo if name == "pads" else self.palco.make_preset_combo() if name == "palco"
+                     else self.pages[name].preset)
             self.topbar.preset_stack.addWidget(combo)
         central = QWidget()
         cl = QVBoxLayout(central)
         cl.setContentsMargins(2, 0, 2, 0)
         cl.addWidget(self.tabs)
         self.setCentralWidget(central)
+        self._tuner_state = None
         self.dock = BottomDock(self)
         # subjanelas (arrastar, destacar, esconder, travar; menu Exibir)
         self.panels = DockManager(self)
@@ -249,6 +257,7 @@ class MainWindow(QMainWindow):
         self._ctl_bridge.wake.connect(self._ctl_flush, Qt.QueuedConnection)
         inst.ctl.wake = self._ctl_bridge.wake.emit
         inst.ctl.on_preset = lambda track, d: self.preset_step(d, kind=track)
+        inst.ctl.on_tuner = self.toggle_tuner
         self._toast = _Toast(self)
         br.monitor.connect(self._midi_activity)
         self._unmapped_at = 0.0
@@ -361,6 +370,10 @@ class MainWindow(QMainWindow):
         bar = self.view_menu.addMenu("Barra de baixo")
         for i, (title, ic) in enumerate(DOCK_TABS):
             bar.addAction(icon(ic, C["text"], 14), title, lambda *_, i=i: self.dock.show_tab(i))
+        self.action_eq_window = self.view_menu.addAction("Equalizador em janela separada")
+        self.action_eq_window.setCheckable(True)
+        self.action_eq_window.setToolTip("O Equalizador da barra de baixo numa janela própria, ou fixo embaixo")
+        self.action_eq_window.triggered.connect(lambda on: self.dock.eq_panel.set_window(on))
         self.view_menu.addSeparator()
         self.panels.build_menu(self.view_menu)
 
@@ -374,6 +387,7 @@ class MainWindow(QMainWindow):
         m.addAction(icon("stop", C["text"], 14), "Pânico (soltar todas as notas)", self.panic)
 
         self.tools_menu = m = self.menu_bar.addMenu("&Ferramentas")
+        m.addAction(icon("guitar", C["text"], 14), "Afinador…", lambda: self.open_tuner(self._tuner_default()))
         m.addAction(icon("download", C["text"], 14), "Downloads: timbres e plugins…", lambda: self.open_packs())
         m.addAction(icon("globe", C["text"], 14), "Tela remota (Webserver)…", lambda: self.open_webserver())
 
@@ -384,8 +398,13 @@ class MainWindow(QMainWindow):
         m.addAction(icon("info", C["text"], 14), "Sobre o AmpSim…", lambda: self.show_about())
 
     # ------------------------------------------------------------------ navegação
-    def current_kind(self):
+    def current_page(self):
         return PAGE_ORDER[self.tabs.currentIndex()]
+
+    def current_kind(self):
+        """A trilha da aba aberta (presets, banco, ‹ ›); na aba Palco, a do instrumento escolhido nela."""
+        name = self.current_page()
+        return self.palco.instrument if name == "palco" else name
 
     def _before_tab(self, index):
         """Antes de trocar de aba: o que só cabe na aba que sai some primeiro (subjanelas da Pad/Piano,
@@ -408,14 +427,53 @@ class MainWindow(QMainWindow):
             self.pad_view.refresh()
         else:
             self.pages[name].refresh()
-        self.bank.set_page(name)                    # o banco mostra só presets desta aba
+        self.bank.set_page(self.current_kind())     # o banco mostra só presets desta aba (Palco: do instrumento)
         self._sync_bank()
 
     def _dock_collapsed(self, on):
+        name = self.current_page()
+        self._dock_by_page[name] = on
+        if name not in ("pads", "palco"):
+            self.pages[name].set_compact(not on)
+
+    # ------------------------------------------------------------------ afinador
+    def _tuner_default(self):
+        """A entrada que o afinador abre ouvindo: a da aba aberta (na Pad/Piano, a da guitarra)."""
         kind = self.current_kind()
-        self._dock_by_page[kind] = on
-        if kind != "pads":
-            self.pages[kind].set_compact(not on)
+        return kind if kind in ("guitar", "bass", "vocal") else "guitar"
+
+    def open_tuner(self, name):
+        from .tuner_window import TunerWindow
+        if self.tuner is None:
+            self.tuner = TunerWindow(self, name, self._tuner_state)
+        elif self.tuner.track_name != name:
+            self.tuner.set_track(name)
+        self.tuner.show()
+        self.tuner.raise_()
+        self.tuner.activateWindow()
+
+    def tuner_open_on(self, name):
+        return self.tuner is not None and self.tuner.is_open_on(name)
+
+    def toggle_tuner(self, name):
+        """Botão Afinador da trilha, pedal MIDI e celular: abre nessa entrada; aberto nela, fecha."""
+        if self.tuner_open_on(name):
+            self.tuner.close()
+        else:
+            self.open_tuner(name)
+        self.sync_tuner_buttons()
+
+    def sync_tuner_buttons(self):
+        for name in ("guitar", "bass", "vocal"):
+            btn = getattr(self.track_pages[name], "tuner_btn", None)
+            if btn is not None:
+                btn.setChecked(self.tuner_open_on(name))
+        self.palco.tuner_btn.setChecked(self.tuner_open_on(self.palco.instrument))
+
+    def eq_window_changed(self):
+        a = getattr(self, "action_eq_window", None)
+        if a is not None:
+            a.setChecked(self.dock.eq_panel.float_win is not None)
 
     # ------------------------------------------------------------------ presets e banco
     def preset_button_menu(self, d):
@@ -445,6 +503,10 @@ class MainWindow(QMainWindow):
         if kind != "pads":
             self.pages[kind].preset_step(d)
             self._sync_bank()
+            if kind == self.palco.instrument:
+                self.palco.sync_preset()
+                if self.palco.isVisible():
+                    self.palco.refresh()
             return
         c = self.ready_combo
         n = c.count()
@@ -837,6 +899,7 @@ class MainWindow(QMainWindow):
         """Algo das teclas/pads mudou (MIDI, menus, presets)."""
         self.pad_view.refresh()
         self.dock.refresh()
+        self.palco.refresh_sounds()
         if self.current_kind() == "pads":
             self._sync_bank()
 
@@ -845,6 +908,8 @@ class MainWindow(QMainWindow):
             self.track_pages["pads"].refresh()
         elif self.current_kind() == name:
             self.pages[name].refresh()
+        if self.palco.isVisible() and name in (self.palco.instrument, "vocal"):
+            self.palco.refresh()
 
     def _refresh_all(self):
         for page in self.track_pages.values():
@@ -890,6 +955,19 @@ class MainWindow(QMainWindow):
 
     def _show_key(self, note, on):
         self.pad_view.show_key(note, on)
+
+    def open_bus_fx(self, bus):
+        """Botão FX do canal Pad contínuo ("pad") ou Pads ("drums") na aba Palco: EQ e plugins do canal."""
+        from .palco_page import BusFxWindow
+        wins = self.__dict__.setdefault("_bus_windows", {})
+        dlg = wins.get(bus)
+        if dlg is None:
+            dlg = wins[bus] = BusFxWindow(self, bus)
+        dlg.sync()
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        return dlg
 
     def open_pad_eq(self):
         self.pad_view.open_pad_eq()
@@ -1363,6 +1441,7 @@ class MainWindow(QMainWindow):
     def _update_status(self):
         e = self.engine
         cfg = e.config
+        self.palco.refresh_input_text()
         if not e.running:
             line1 = f"{cfg.hostapi or 'Sem driver'} · desligado"
             line2 = cfg.output_device or "clique para escolher a placa"
@@ -1381,13 +1460,13 @@ class MainWindow(QMainWindow):
         self.dock.audio_label.setText(f"{cfg.hostapi} · {dev_txt}\n{int(e.fs)} Hz · buffer {cfg.blocksize} · "
                                       f"latência {li:.1f} + {lo:.1f} = {total:.1f} ms")
         for name in ("guitar", "bass", "vocal"):
-            ch = e.input_channel[name]
+            where, ok = e.effective_channel(name)
             if not cfg.input_device:
                 txt = "Sem entrada de áudio escolhida"
-            elif ch >= e.n_in:
-                txt = f"Canal {ch + 1} indisponível na placa"
+            elif not ok:
+                txt = where[0].upper() + where[1:]
             else:
-                txt = f"Entrada: canal {ch + 1} · {cfg.input_device}"
+                txt = f"Entrada: {where} · {cfg.input_device}"
             self.pages[name].input_label.setText(txt)
         self.dock.refresh()
 
@@ -1398,6 +1477,8 @@ class MainWindow(QMainWindow):
         # saída de verdade (depois do master, compressor e limitador) e redução do compressor
         peaks["master"], peaks["comp_gr"] = e.read_output_meter()
         self.dock.update_meters(peaks)
+        if self.palco.isVisible():                          # aba Palco: canais, entradas da placa e compressor
+            self.palco.update_meters(peaks, e.read_bus_meters(), e.read_input_meters(), e.read_comp_monitor())
         self.remote.meter(peaks["master"], peaks["comp_gr"])
         self._cpu_tick = getattr(self, "_cpu_tick", 0) + 1
         if self._cpu_tick % 30 == 0:                        # 1x por segundo: o áudio caiu?
@@ -1464,7 +1545,7 @@ class MainWindow(QMainWindow):
         cfg = dev.AudioConfig.from_dict(audio) if audio else dev.default_config()
         e.config = cfg
         e.input_channel.update({k: v for k, v in _as_dict(st.get("input_channel")).items()
-                                if k in e.input_channel and _int_in(v, 0, 63, None) is not None})
+                                if k in e.input_channel and (v == INPUT_SUM or _int_in(v, 0, 63, None) is not None)})
         tracks = _as_dict(st.get("tracks"))
         for name in TRACKS:
             if isinstance(tracks.get(name), dict):
@@ -1493,11 +1574,17 @@ class MainWindow(QMainWindow):
         if isinstance(ui.get("dock_collapsed"), dict):
             self._dock_by_page.update({k: bool(v) for k, v in ui["dock_collapsed"].items()
                                        if k in self._dock_by_page})
-        if isinstance(ui.get("dock_tab"), int) and 0 <= ui["dock_tab"] < 4:
+        if isinstance(ui.get("dock_tab"), int) and 0 <= ui["dock_tab"] < len(DOCK_TABS):
             self.dock.stack.setCurrentIndex(ui["dock_tab"])
         self.pad_view.user_preset = ui.get("keys_user", "") if isinstance(ui.get("keys_user"), str) else ""
         self.dock.eq_panel.refresh_targets()
         self.dock.eq_panel.load_state(ui.get("eq_tab"))
+        self._tuner_state = ui.get("afinador")
+        rta = ui.get("rta_janela")
+        if isinstance(rta, dict):
+            for name in ("guitar", "bass"):
+                self.track_pages[name].analyzer.load_state(rta.get(name))
+        self.palco.load_state(ui.get("palco"))
         self.panels.restore(ui.get("janela"))           # subjanelas: posição, tamanho, visíveis e travadas
         tab = st.get("tab", 2)
         self.tabs.setCurrentIndex(tab if _int_in(tab, 0, len(PAGE_ORDER) - 1, None) is not None else 2)
@@ -1539,9 +1626,22 @@ class MainWindow(QMainWindow):
             "ui": {"layout": 2, "auto_update": self.auto_update,
                    "dock_collapsed": dict(self._dock_by_page), "dock_tab": self.dock.stack.currentIndex(),
                    "eq_tab": self.dock.eq_panel.get_state(),
+                   "rta_janela": {n: self.track_pages[n].analyzer.get_state() for n in ("guitar", "bass")},
+                   "afinador": self.tuner.get_state() if self.tuner is not None else self._tuner_state,
                    "keys_user": self.pad_view.user_preset, "shortcuts": dict(self.shortcuts.keys),
+                   "palco": self.palco.get_state(),
                    "janela": self.panels.save()},
         })
+
+    def _close_extra_windows(self):
+        """As janelas independentes não fecham sozinhas com a principal, e o programa só sai sem nenhuma aberta."""
+        if self.tuner is not None:
+            self.tuner.close()
+        for dlg in self.__dict__.get("_bus_windows", {}).values():
+            dlg.close()
+        self.dock.eq_panel.set_window(False)
+        for name in ("guitar", "bass"):
+            self.track_pages[name].analyzer.set_window(False)
 
     def autostart(self):
         if self._autostart and self.engine.config.output_device:
@@ -1551,7 +1651,9 @@ class MainWindow(QMainWindow):
         self.hotplug_timer.stop()
         self.remote.stop()
         self.stale_timer.stop()
+        self.palco.tracks.clear_solo()      # o mudo do solo (aba Palco) não fica gravado na sessão
         self.save_state()
+        self._close_extra_windows()
         if self.midi:
             self.midi.close()
         self.engine.stop()

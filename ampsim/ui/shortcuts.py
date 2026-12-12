@@ -28,6 +28,7 @@ ACTIONS = (
     ("tab_bass", "Aba Baixo", "F2"),
     ("tab_pads", "Aba Pad/Piano", "F3"),
     ("tab_vocal", "Aba Vocal", "F4"),
+    ("tab_palco", "Aba Palco", "F5"),
     ("panic", "Pânico (solta as notas e para o pad)", "Esc"),
     ("rec", "Gravador: REC / STOP", "Ctrl+R"),
     ("tap", "Tap tempo (BPM)", "Ctrl+T"),

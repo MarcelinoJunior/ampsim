@@ -1358,9 +1358,9 @@ def test_vocal_screen_state_and_commands(win, app):
     before = dict(v.values["comp"])
     p.cmd("efeito_on", trilha="vocal", efeito="amp", on=True)
     p.cmd("efeito_param", trilha="vocal", efeito="comp", param="amount", valor="x")
-    p.cmd("trilha_mute", trilha="guitar", on=True)
+    p.cmd("trilha_mute", trilha="guitar", on=True)            # o celular só mostra o Mudo da guitarra
     drain(app, p)
-    assert v.values["comp"] == before and "mute" not in win.engine.tracks["guitar"].values["track"]
+    assert v.values["comp"] == before and not win.engine.tracks["guitar"].values["track"]["mute"]
     assert win.tabs.currentIndex() == pc_tab                  # o celular não troca a aba do PC
     p.close()
 
@@ -1513,3 +1513,37 @@ def test_vocal_screen_tune_harmony_and_talk(win, app):
     drain(app, p)
     assert not v.values["track"]["talk"]
     assert "trilha_fala" in open(os.path.join(str(STATIC), "app.js"), encoding="utf-8").read()
+
+
+@pytest.mark.parametrize("track", ["guitar", "bass", "vocal"])
+def test_tuner_from_the_phone(win, app, track):
+    port = serve(win)
+    p = Page(port)
+    p.until("auth")
+    drain(app, p)
+    panel = {"guitar": "guitarra", "bass": "baixo", "vocal": "vocal"}[track]
+    assert p.state[panel]["afinador"] is False and p.state[panel]["afinador_txt"] == ""
+    p.cmd("trilha_afinador", trilha=track, on=True)
+    assert wait(app, lambda: win.tuner_open_on(track))
+    assert win.pages[track].tuner_btn.isChecked() and win.engine.tuner_track == track
+    drain(app, p)
+    assert p.state[panel]["afinador"] is True and p.state[panel]["afinador_txt"] == "toque uma corda"
+    p.cmd("trilha_afinador", trilha=track, on=True)       # já aberto: não fecha
+    drain(app, p)
+    assert win.tuner_open_on(track)
+    p.cmd("trilha_afinador", trilha=track, on="sim")      # lixo não muda nada
+    drain(app, p)
+    assert win.tuner_open_on(track)
+    p.cmd("trilha_afinador", trilha=track, on=False)
+    assert wait(app, lambda: not win.tuner_open_on(track))
+    assert not win.engine.tracks[track].tuner_mute
+
+
+def test_phone_shows_the_mute_of_the_guitar(win, app):
+    port = serve(win)
+    p = Page(port)
+    p.until("auth")
+    drain(app, p)
+    assert p.state["guitarra"]["mudo"] is False
+    win.engine.tracks["guitar"].set_param("track", "mute", True)
+    assert wait(app, lambda: (drain(app, p), p.state["guitarra"]["mudo"])[1], timeout=5.0)

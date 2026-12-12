@@ -26,6 +26,22 @@ from .widgets import ArtTile, Knob, PianoWidget, ToggleSwitch
 SPLIT_NOTES = list(range(36, 73))
 CONT_SHORT = {"Cordas Lentas": "Cordas", "Pad Orquestra": "Orquestra", "Coral": "Coral"}
 FLATS = {"C#": "Db", "D#": "Eb", "F#": "Gb", "G#": "Ab", "A#": "Bb"}
+
+
+def cont_key_style(on, sharp, natural_pt=17):
+    """Estilo de um botão de tom do pad contínuo (aceso = tocando), aqui e na aba Palco."""
+    if on:
+        bg, bottom, bd = "#2f7cf6", "#1a4fb0", "#8fbaff"
+    elif sharp:
+        bg, bottom, bd = "#0f1d36", "#08101f", "#2a4677"
+    else:
+        bg, bottom, bd = "#17305a", "#0f2142", "#2d5aa6"
+    size = "9pt" if sharp else f"{natural_pt}pt"
+    return (f"QPushButton {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {bg}, stop:1 {bottom}); "
+            f"border: 1px solid {bd}; color: white; font-size: {size}; font-weight: 700; border-radius: 8px; "
+            f"padding: 0; }}QPushButton:hover {{ border: 2px solid #8fbaff; }}")
+
+
 SIMPLE = "Teclado simples"
 QUICK = "Atalhos rápidos (qualquer teclado)"        # nome antigo, tratado como teclado simples
 DEVICES = [SIMPLE] + list(MODELS)
@@ -1379,19 +1395,7 @@ class PadPianoView(QWidget):
         for name, b in self.cont_sound_buttons.items():
             b.setChecked(name == inst.cont_sound)
         for key, b in self.cont_buttons.items():
-            on = key == inst.cont_key
-            sharp = b.property("sharp")
-            if on:
-                bg, bottom, bd = "#2f7cf6", "#1a4fb0", "#8fbaff"
-            elif sharp:
-                bg, bottom, bd = "#0f1d36", "#08101f", "#2a4677"
-            else:
-                bg, bottom, bd = "#17305a", "#0f2142", "#2d5aa6"
-            size = "9pt" if sharp else "17pt"
-            b.setStyleSheet(f"QPushButton {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, "
-                            f"stop:0 {bg}, stop:1 {bottom}); border: 1px solid {bd}; color: white;"
-                            f" font-size: {size}; font-weight: 700; border-radius: 8px; padding: 0; }}"
-                            f"QPushButton:hover {{ border: 2px solid #8fbaff; }}")
+            b.setStyleSheet(cont_key_style(key == inst.cont_key, b.property("sharp")))
 
         simple = is_simple(inst.device)
         self.device.setCurrentText(SIMPLE if simple else inst.device)

@@ -1047,6 +1047,7 @@ class VocalChain:
         self.values = default_values()
         self.bpm = 120.0
         self.pad_root = None                    # tom do pad contínuo (0-11), para "Seguir o tom do pad"
+        self.tuner_mute = False                 # o afinador está aberto neste canal (não vai para a sessão)
         from ..audio.vst import PluginChain
         self.fx_chain = PluginChain(self.fs, self.max_block, "Vocal")     # cadeia FX (plugins VST3)
 
@@ -1141,6 +1142,11 @@ class VocalChain:
         self._update("track")
         if key == "talk":
             self._update("tune")
+
+    def set_tuner_mute(self, on):
+        """Silêncio enquanto o afinador está aberto neste canal (violão no microfone, por exemplo)."""
+        self.tuner_mute = bool(on)
+        self._update("track")
 
     def set_pad_root(self, root):
         """Tom do pad contínuo (0-11), ou None se ele não está tocando ou está mudando com os acordes."""
@@ -1375,7 +1381,7 @@ class VocalChain:
     def _upd_track(self, v, VP, fs):
         VP[P_SMOOTH] = onepole_coef(fs, 0.015)
         VP[P_INGAIN] = db(v["input_gain"]) * (-1.0 if v["phase"] else 1.0)
-        live = v["on"] and not v["mute"]
+        live = v["on"] and not v["mute"] and not self.tuner_mute
         vol = db(v["volume"]) if v["volume"] > -59.9 and live else 0.0
         pan = float(v["pan"])
         if pan == 0.0:

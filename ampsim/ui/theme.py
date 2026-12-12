@@ -53,11 +53,13 @@ QLabel#appsub {{ font-size: 9pt; color: {dim}; }}
 QLabel#h1 {{ font-size: 14pt; font-weight: 700; }}
 QLabel#h2, QLabel#fxtitle {{ font-size: 10.5pt; font-weight: 600; }}
 QLabel#section {{ font-size: 10pt; font-weight: 600; color: {text}; }}
+QLabel#striptitle {{ font-size: 9pt; font-weight: 600; }}
 QLabel#small {{ color: {dim}; font-size: 8.5pt; }}
 QLabel#status {{ color: {dim}; }}
 QLabel#ok {{ color: {green}; font-weight: 600; }}
 QLabel#warn {{ color: {yellow}; font-weight: 600; }}
 QLabel#bad {{ color: {red}; font-weight: 600; }}
+QLabel#sidesec {{ color: {dim}; font-size: 7.5pt; font-weight: 700; }}
 
 /* botões */
 QPushButton {{ background: {card2}; border: 1px solid {border2}; border-radius: 7px; padding: 5px 12px; color: {text}; }}
@@ -65,6 +67,9 @@ QPushButton:hover {{ background: #20345a; border-color: #3a5687; }}
 QPushButton:pressed {{ background: {accent2}; }}
 QPushButton:disabled {{ color: {faint}; background: {card}; }}
 QPushButton:checked {{ background: {accent2}; border-color: {accent}; color: white; }}
+QPushButton#sidebtn, QPushButton#sidemute {{ padding: 2px 4px; font-size: 8.5pt; border-radius: 6px; }}
+QPushButton#sidebtn:checked {{ background: {card}; border-color: {accent}; color: {accent}; font-weight: 700; }}
+QPushButton#sidemute:checked {{ background: {red}; border-color: #ff8a96; color: white; font-weight: 800; }}
 QPushButton#primary {{ background: {accent}; border-color: {accent}; color: white; font-weight: 600; }}
 QPushButton#primary:hover {{ background: #3f8bff; }}
 QPushButton#danger {{ background: #3a1820; border-color: #6b2632; color: #ff9aa5; }}
@@ -156,6 +161,7 @@ QTextBrowser, QTextEdit, QPlainTextEdit {{ background: {card}; color: {text}; bo
 QMenuBar {{ background: {panel}; color: {text}; border-bottom: 1px solid {border}; padding: 0 6px; }}
 QMenuBar::item {{ background: transparent; padding: 2px 10px; border-radius: 5px; }}
 QMenuBar::item:selected, QMenuBar::item:pressed {{ background: {card2}; }}
+QWidget#floatwin {{ background: {bg}; }}
 QWidget#docktitle {{ background: {panel}; border-bottom: 1px solid {border}; }}
 QWidget#docktitle QLabel {{ color: {dim}; font-size: 8.5pt; font-weight: 600; }}
 QWidget#docktitle QToolButton {{ background: transparent; border: none; border-radius: 4px; padding: 1px; }}

@@ -12,6 +12,33 @@ não tem certificado pago). Depois de instalado, o AmpSim se atualiza sozinho.
 
 > 🐧📱 **Em breve:** versão para **Linux** e para **smartphone**.
 
+### ✨ Novidades da versão 1.9
+
+- 🎤 **Aba Palco (F5)**: para quem toca **guitarra ou baixo e dispara pads e pad contínuo** pelo controlador, tudo numa
+  tela só, com **trilhas como no REAPER**: uma por **entrada da interface** (escolha o que está plugado: guitarra/violão,
+  baixo ou vocal), depois o **Pad contínuo**, os **Pads** e o **Master**, cada uma com **M**, **S** (solo), **FX**,
+  volume, pan, **medidor de entrada e de saída** e a faixa com o som passando. Mais os **12 tons do pad contínuo**, os
+  **8 pads**, o **Compressor da saída ao vivo** e o **RTA**. Veja [Aba Palco](#aba-palco).
+- 🎚️ **Pad contínuo e Pads com canal próprio**: **EQ** e até **4 plugins VST3** só para cada um (botão **FX** na mesa do
+  Palco), antes do Master.
+- 🔌 **Interfaces baratas**: com **Guitar Link** (uma entrada) o baixo e a guitarra ouvem a Entrada 1 sozinhos; com
+  mesinhas tipo **Q-12** dá para escolher **Entradas 1+2**. Medidores das entradas da placa com **CLIP** e um assistente
+  (**Interface USB simples…**) com canal, ganho, driver e as armadilhas de cada uma.
+- 🎹 **Teclas do controlador**: podem **tocar o piano**, **escolher o tom do pad contínuo** (qualquer Dó toca o pad em
+  Dó) ou **não tocar nada** (só pads e botões).
+- 🎸 **Afinador**: para **guitarra, violão, baixo de 4 ou 5 cordas, ukulele** ou **cromático**. Um botão **Afinador** em
+  cada trilha abre a janela com a nota grande, o ponteiro em cents, as cordas e o que fazer na tarraxa (**Apertar** ou
+  **Afrouxar**). Tem afinações **½ tom** e **1 tom abaixo**, **Drop** e a **referência do Lá** (430 a 450 Hz), e funciona
+  com a trilha desligada. Dá para pôr num pedal MIDI e abrir pelo celular.
+- 🔇 **Sem som enquanto afina**: ligado de fábrica, como num pedal afinador. Fechou a janela, o som volta sozinho.
+- 🎛️ **Trilha igual em Guitarra, Baixo e Vocal**: a coluna da direita agora segue o caminho do som, **Entrada**,
+  **Processamento** e **Saída**, com os mesmos botões nas três abas. Guitarra e Baixo ganharam **Mudo** e **CLIP**, e a
+  Vocal ganhou o canal **Gate / De-esser / Compressor**.
+- 📊 **Equalizador e RTA em janela própria**: **⇱ Abrir em janela** leva o Equalizador da barra de baixo (ou o da aba
+  Guitarra/Baixo) para uma janela independente, que dá para pôr em outro monitor, maximizar ou deixar sempre na frente;
+  **⇲ Fixar embaixo** traz de volta. O AmpSim lembra como você deixou, e agora os analisadores abertos funcionam ao mesmo
+  tempo.
+
 ### ✨ Novidades da versão 1.8
 
 - 🎤 **Autotune ao vivo na Vocal**: corrige a afinação enquanto você canta, com só alguns milissegundos de atraso. Você
@@ -140,7 +167,7 @@ Todos os timbres usados são **gratuitos e de licença livre**, e o AmpSim é **
 1. [Instalação (passo a passo)](#instalação-passo-a-passo)
 2. [Primeiro uso: escolhendo a placa de som](#primeiro-uso-escolhendo-a-placa-de-som)
 3. [Guitarra e Baixo](#guitarra-e-baixo)
-4. [Vocal](#vocal) e [Plugins VST3 (botão FX)](#plugins-vst3-botão-fx)
+4. [Vocal](#vocal), [Plugins VST3 (botão FX)](#plugins-vst3-botão-fx) e [Aba Palco](#aba-palco)
 5. [Pad/Piano](#padpiano)
 6. [Ao vivo: setlist, metrônomo e saúde do áudio](#ao-vivo-setlist-metrônomo-e-saúde-do-áudio)
 7. [Tela remota no celular ou tablet (Webserver)](#tela-remota-no-celular-ou-tablet-webserver)
@@ -267,12 +294,12 @@ Todas as abas seguem o mesmo desenho:
 | Onde | O que tem |
 |---|---|
 | **Menus (canto de cima, à esquerda)** | **Arquivo** (abrir, salvar e compartilhar cenas e presets; Sair) · **Exibir** (cada subjanela, a barra de baixo, **Travar subjanelas** e **Restaurar layout padrão**) · **Áudio** (placa de som, ligar/desligar, teclado MIDI, plugins no Master, pânico) · **Ferramentas** (Downloads: timbres e plugins, tela remota) · **Ajuda** (teclas de atalho, atualização, Sobre). Cada subjanela pode ser arrastada, redimensionada pelos divisores ou solta como janela própria (até em outro monitor); o AmpSim lembra o seu layout |
-| **Barra de cima** | abas **Guitarra · Baixo · Pad/Piano · Vocal**; o estado do áudio (clique para ligar/desligar); a placa e a latência (clique para configurar); o **Preset** da aba com **‹ ›** e o botão de salvar; **Webserver** (tela remota) |
+| **Barra de cima** | abas **Guitarra · Baixo · Pad/Piano · Vocal · Palco**; o estado do áudio (clique para ligar/desligar); a placa e a latência (clique para configurar); o **Preset** da aba com **‹ ›** e o botão de salvar; **Webserver** (tela remota) |
 | **Banco de Presets** (esquerda) | busca e lista de tudo: timbres do Pad/Piano (prontos e os seus), presets de Guitarra e Baixo, amp/efeitos das teclas e os arquivos `.ampsim` de Documentos\AmpSim. Botão direito num item: exportar, copiar código, excluir |
 | **Centro** | a aba aberta |
 | **Painel da direita** | **Instrumento / Layer** no Pad/Piano; trilha e gabinete na Guitarra/Baixo |
 | **Barra de baixo** | **Pads** (pads contínuos e de bateria), **Faders / Pads** (volume das camadas L1–L4, pad contínuo e pads com mute de emergência; rotação, velocidade da rotação, reverb, drive, delay, vocal, master e Comp.; botão **FX** embaixo dos faders: **L1–L4** (Rotação, Drive, Delay e plugins da camada), **Reverb/Drive/Delay** (tamanho, brilho, tom, repetições…), **Vocal** (os pedais e plugins da voz) e **Comp.** (janela *Compressor da saída*: limiar, razão, ataque, release, joelho, compensação e presets *Suave / Segurar o pedal / Forte*; o fader é quanto comprimir e age antes do Master); os 8 pads e o gravador: REC/STOP grava o som do AmpSim ou uma entrada, e a gravação vai para um pad), **MIDI / Controlador**, **Configurações** e **Equalizador** (curva + RTA da pista escolhida em cima: Guitarra, Baixo, Vocal, Layers, Pad contínuo ou Master). Arraste o divisor de cima para aumentar a barra. A seta à direita recolhe a barra; cada aba lembra se ela fica aberta ou fechada |
-| **Teclas de atalho** | Alt+Espaço: mute geral (faixa vermelha “SEM SOM”) · Alt+1 a Alt+4: mute das camadas · Alt+P / Alt+B: mute do pad contínuo / dos pads · Ctrl+→ / Ctrl+←: próximo / anterior preset · F1 F2 F3 F4: abas · Alt+V: mudo da voz · Esc: pânico · Ctrl+R: gravar · Ctrl+T: tap tempo · Ctrl+Espaço: parar o pad. Troque em Configurações → Teclas de atalho |
+| **Teclas de atalho** | Alt+Espaço: mute geral (faixa vermelha “SEM SOM”) · Alt+1 a Alt+4: mute das camadas · Alt+P / Alt+B: mute do pad contínuo / dos pads · Ctrl+→ / Ctrl+←: próximo / anterior preset · F1 a F5: abas · Alt+V: mudo da voz · Esc: pânico · Ctrl+R: gravar · Ctrl+T: tap tempo · Ctrl+Espaço: parar o pad. Troque em Configurações → Teclas de atalho |
 
 ![Faders / Pads na barra de baixo](docs/img/mixer.png)
 
@@ -288,17 +315,41 @@ Todas as abas seguem o mesmo desenho:
   Overdrive. **Depois do amp**: EQ, Chorus, Delay, Reverb.
 - **Calibrar ruído**: abafe as cordas e clique — o app mede o chiado da sua entrada e ajusta
   o gate sozinho (essencial em entradas de microfone USB simples).
-- **Trilha** (à direita): liga/desliga, Entrada, Volume, Pan, medidores e o **Gabinete**.
+- **Trilha** (à direita, igual em Guitarra, Baixo e Vocal), na ordem do som:
+  - **Entrada**: ganho, medidor com **CLIP**, **Afinador** e **Calibrar ruído** (na Vocal, **Ø Fase**);
+  - **Processamento**: plugins (**FX**), canal **Gate / Ganho / Compressor** e o **Gabinete** (na Vocal, **Gate / De-ess /
+    Compressor**, a posição dos plugins e o **Modo fala**);
+  - **Saída**: **Volume**, **Pan**, medidor e **Mudo**.
 - **Equalizador e RTA** embaixo dos pedais (some enquanto a barra de baixo está aberta; feche-a
-  ou use **⇱ Janela**):
+  ou use **⇱ Abrir em janela**):
   - arraste os pontos para mexer no Equalizador; duplo-clique zera a banda;
   - veja o espectro da **saída** (só desta trilha) e, se quiser, o da **entrada** seca, para
     comparar;
-  - **⇱ Janela** abre o analisador numa janela separada, e fechar a janela devolve o analisador
-    para a tela.
+  - **⇱ Abrir em janela** leva o analisador para uma janela própria; **⇲ Fixar embaixo**, ou fechar a janela, traz de
+    volta. O mesmo botão está no **Equalizador** da barra de baixo, que também abre em **Exibir → Equalizador em janela
+    separada**. Quem está em janela continua funcionando em qualquer aba.
 - **Presets** de fábrica (★) e os seus: **‹ ›** na barra de cima para trocar e o disquete para
   salvar.
-- **FX**: botão ao lado de "Calibrar ruído" para pôr até 4 plugins VST3 no fim da cadeia da trilha.
+- **FX**: na linha do título **Processamento**, para pôr até 4 plugins VST3 no fim da cadeia da trilha.
+
+### Afinador
+
+Clique em **Afinador** na trilha (também em **Ferramentas → Afinador…**, num pedal MIDI ou no celular), escolha o
+**Instrumento** e toque uma corda de cada vez.
+
+| Ajuste | O que faz |
+|---|---|
+| **Entrada** | qual canal da placa o afinador ouve; começa na trilha do botão, e funciona com ela desligada |
+| **Instrumento** | Guitarra, Violão, Baixo 4 cordas, Baixo 5 cordas, Ukulele ou Cromático; cada entrada lembra o seu |
+| **Afinação** | Padrão, ½ tom abaixo, 1 tom abaixo ou Drop (a corda mais grave 1 tom abaixo) |
+| **Referência** | a nota Lá, de 430 a 450 Hz (440 é o padrão; útil para acompanhar um piano acústico ou uma gravação) |
+| **Sem som enquanto afina** | deixa só esta trilha muda com a janela aberta; ao fechar, o som volta e nada muda nos ajustes |
+
+- A corda que está soando acende (verde: afinada, até 3 cents). O texto diz **Apertar** ou **Afrouxar**.
+- **Corda muito frouxa?** Clique nela para travar: o afinador para de procurar a corda mais perto e mostra o quanto falta
+  para essa. Clique de novo para voltar ao automático.
+- Toque uma corda por vez. Zumbido forte da rede (cabo ruim, captador perto de transformador) atrapalha nas cordas graves
+  do baixo: se o ponteiro não parar, resolva o zumbido primeiro.
 
 ## Vocal
 
@@ -315,6 +366,7 @@ Todas as abas seguem o mesmo desenho:
   Brilho), com a curva desenhada embaixo.
 - **Ambiente**: Dobra (engrossa a voz), Delay (em ms ou no BPM) e Reverb (sala, hall, placa).
 - **FX**: até 4 plugins VST3, antes ou depois da harmonia/dobra/delay/reverb.
+- **Afinador** na trilha: para um violão ligado no canal do microfone. A afinação da voz é o pedal **Autotune**.
 - **Modo fala**: tira autotune, harmonia, dobra, delay e reverb para falar entre as músicas, sem perder os ajustes. O
   que já estava soando no delay e no reverb termina sozinho, sem corte.
 - Na mesa (barra de baixo) há o fader **Vocal** com mudo (**Alt+V**). A saída passa pelo
@@ -351,6 +403,36 @@ timbres e plugins** você instala o **Dragonfly Reverb** (gratuito, GPL-3.0) com
 plugin der erro ou ficar pesado demais, só ele é desligado — o som continua. Os plugins das
 camadas e das trilhas vão junto nos presets e músicas; quem recebe um preset precisa ter o mesmo
 plugin instalado.
+
+## Aba Palco
+
+Para quem toca **guitarra ou baixo** e, com um controlador MIDI, também dispara **pads** e o **pad contínuo**, tudo
+saindo pela mesma interface. Abra em **Palco** (ou **F5**) e escolha **Guitarra** ou **Baixo** em cima.
+
+| Parte | O que tem |
+|---|---|
+| **Instrumento** | liga/desliga, **Afinador**, os pedais (liga/desliga) e os knobs do amp (Gain, Graves, Médios, Agudos) da guitarra ou do baixo; **Aba completa** abre o resto. À direita, o que a trilha está ouvindo e os medidores das **entradas da placa** com **CLIP** |
+| **Trilhas** | como no REAPER, de cima para baixo: **uma trilha por entrada da interface** (Guitar Link: 1; Q-12: 2) com o instrumento plugado nela (**Guitarra/violão**, **Baixo**, **Vocal** ou nada), **Pad contínuo**, **Pads (bateria)** e **Master**. Cada uma: **M** (mudo), **S** (solo: só as trilhas em solo tocam), **FX** (plugins; no Pad contínuo e nos Pads também o EQ), volume, pan, medidor (barra fina = entrada, grossa = saída, vermelho = CLIP) e a faixa com o som dos últimos segundos. Clique numa trilha: os pedais dela aparecem em cima; duplo-clique: a aba completa |
+| **Pad contínuo** | os 12 tons (o mesmo tom de novo para, com fade), o timbre e os ajustes (EQ e ambiente) |
+| **Pads** | os 8 pads (botão direito: trocar o som) e o conjunto de sons |
+| **Compressor da saída** | entrada, redução e saída ao vivo, o caráter (**Suave / Pedal / Forte**), **Quanto** comprimir (o mesmo fader **Comp.**) e **FX** (a janela completa) |
+| **RTA** | ao lado das trilhas: o Equalizador e o analisador da pista escolhida (de fábrica, o instrumento) |
+
+O preset da barra de cima (‹ ›) é o do instrumento escolhido. **Teclas do controlador** decide o que as teclas fazem
+(em qualquer aba): tocar o piano, escolher o tom do pad contínuo ou nada.
+
+### Interfaces USB simples (Guitar Link, mesinhas tipo Q-12)
+
+Clique em **Interface USB simples…** na aba Palco:
+
+- **Guitar Link e adaptadores de uma entrada**: Guitarra, Baixo e Vocal ouvem a **Entrada 1** (ligue só a trilha do
+  instrumento plugado). Chave **HI/LO**: baixo ativo ou captador forte em **LO**. Sem ASIO próprio: use **ASIO4ALL** (com
+  a entrada e a saída do Guitar Link marcadas no painel dele) ou **WASAPI exclusivo**, buffer **256** a **48 kHz** (512
+  se picotar). Para tudo (instrumento, pad e pads) sair pelo fone do Guitar Link, escolha-o como saída.
+- **Mesinhas tipo Q-12**: pelo USB vai a mistura em estéreo e o **PAN** de cada canal decide o lado. Pan do instrumento
+  todo para um lado e **Entrada 1** (esquerda) ou **2** (direita); pan no meio, **Entradas 1+2**. Abaixe o canal na
+  mesinha (senão o som seco soma com o do AmpSim) e desligue o **LOOPBACK** se houver.
+- O assistente também liga o **Noise Gate** e o **Redutor de Ruído** (essas interfaces chiam).
 
 ## Pad/Piano
 

@@ -14,8 +14,8 @@ from .vst import PluginChain, mono_to_stereo, stereo_to_mono
 from ..dsp import layout as Ly
 from ..dsp.channeleq import ChannelEQ
 from ..dsp.kernels import (
-    mix_soundfont, process_post, process_post_fx, process_post_out, process_pre, process_track, render_synth,
-    write_output_lim, limiter_state,
+    mix_soundfont, peak_inputs, peak_stereo, process_post, process_post_fx, process_post_out, process_pre,
+    process_track, render_synth, sum_inputs, write_output_lim, limiter_state,
 )
 from ..dsp import outcomp
 from ..dsp.synth import SynthDSP
@@ -30,8 +30,23 @@ TRACKS = ("guitar", "bass", "pads", "vocal")    # todas as trilhas (engine.track
 DSP_TRACKS = ("guitar", "bass", "pads")          # as que são TrackDSP (a Vocal é dsp/vocal.py)
 INPUT_TRACKS = ("guitar", "bass")                # TrackDSP com entrada da placa
 INPUT_CHANNEL_TRACKS = ("guitar", "bass", "vocal")   # cada uma escolhe o seu canal de entrada
+INPUT_SUM = -1                   # canal "1+2": média das entradas 1 e 2 (mesinhas tipo Q-12 com o pan no meio)
+MAX_IN_METERS = 8                # medidores das entradas da placa (aba Palco)
+# canais de saída com plugins, EQ e medidores próprios (antes do Master): Pad contínuo e Pads (bateria)
+BUSES = ("pad", "drums")
+TUNER_RING = 1 << 16             # entrada guardada para o afinador (340 ms a 192 kHz)
 RTA_N = 8192                    # amostras guardadas para o analisador (ui/analyzer.py)
 LAYER_RTA = {f"L{k + 1}": k for k in range(MAX_LAYERS)}
+
+
+class RtaTap:
+    """Anéis do analisador de uma trilha (entrada seca e saída), lidos pela interface enquanto `on`."""
+
+    def __init__(self):
+        self.on = False
+        self.inp = np.zeros(RTA_N)
+        self.out = np.zeros(RTA_N)
+        self.pos_in = self.pos_out = 0
 
 
 class AudioEngine:
@@ -70,6 +85,8 @@ class AudioEngine:
         self._lim = limiter_state(self.fs)  # compressor + limitador da saída (ver write_output_lim)
         # caráter do compressor da saída (janela "Compressor da saída", dsp/outcomp.py): fica na sessão
         self.comp_settings = dict(outcomp.DEFAULTS)
+        # cópia dos medidores do compressor para a aba Palco (a janela "Compressor da saída" zera os dela)
+        self.comp_mon = np.array([0.0, 1.0, 0.0])
         self.click_offset = -2          # saída do click aberta agora (-2 nenhuma, -1 principal, n par n)
         self.sampler.set_fs(self.fs)
         self._route = channel_routes()
@@ -80,6 +97,12 @@ class AudioEngine:
         self.rta_in = np.zeros(RTA_N)
         self.rta_out = np.zeros(RTA_N)
         self.rta_pos_in = self.rta_pos_out = 0
+        # analisador da aba Guitarra/Baixo (no lugar ou em janela): um por trilha, independente da aba Equalizador
+        self.track_taps = {name: RtaTap() for name in INPUT_TRACKS}
+        # afinador (dsp/tuner.py): só guarda a entrada da trilha escolhida, a análise é na thread da interface
+        self.tuner_track = None
+        self.tuner_ring = np.zeros(TUNER_RING)
+        self.tuner_pos = 0
         self._rta_mix = np.zeros((Ly.MAX_BLOCK, 2))
         self._rta_tmp = np.zeros(Ly.MAX_BLOCK)
         # cadeias FX de plugins VST3 (audio/vst.py): uma por camada das teclas (depois de drive/rotação/
@@ -90,6 +113,15 @@ class AudioEngine:
         self._tap = np.zeros(MAX_LAYERS)          # camadas com FX ligada quando as teclas vão pelo amp
         self._synth_kb = np.zeros((Ly.MAX_BLOCK, 2))   # o synth AmpSim (mono) passando pela FX da camada
         self._pad_tap = np.zeros((Ly.MAX_BLOCK, 2))    # pad contínuo antes/depois do EQ (RTA)
+        # canais Pad contínuo e Pads: o som de cada um num buffer próprio, com plugins (cadeia FX) e medidores de
+        # entrada (antes dos plugins) e saída (o que vai para o Master); os Pads têm também um EQ de pista
+        self.bus_buf = {b: np.zeros((Ly.MAX_BLOCK, 2)) for b in BUSES}
+        self.bus_chains = {"pad": PluginChain(self.fs, Ly.MAX_BLOCK, "Pad contínuo"),
+                           "drums": PluginChain(self.fs, Ly.MAX_BLOCK, "Pads")}
+        self.bus_peaks = {b: np.zeros(2) for b in BUSES}       # [entrada, saída], o maior desde a última leitura
+        # entradas da placa: pico de cada canal (medidores com CLIP) e o buffer da entrada "1+2"
+        self.in_peaks = np.zeros(MAX_IN_METERS)
+        self._in_sum = np.zeros((Ly.MAX_BLOCK, 1), dtype=np.float32)
         self._make_worship()
         self.instruments = Instruments(self)
         self.instruments.start(self.fs, Ly.MAX_BLOCK)
@@ -146,7 +178,8 @@ class AudioEngine:
         common = dict(samplerate=config.samplerate, blocksize=config.blocksize, dtype="float32",
                       dither_off=True, clip_off=True)
         if in_dev is not None:
-            want = max(self.input_channel[t] for t in INPUT_CHANNEL_TRACKS) + 1
+            want = max(2 if self.input_channel[t] == INPUT_SUM else self.input_channel[t] + 1
+                       for t in INPUT_CHANNEL_TRACKS)
             self.n_in = max(1, min(in_dev.max_in, want))
             stream = sd.Stream(device=(in_dev.index, out_dev.index), channels=(self.n_in, n_out),
                                latency=(lat, lat), extra_settings=(extra, extra),
@@ -245,6 +278,14 @@ class AudioEngine:
         gr = -20.0 * math.log10(cmin) if 0.0 < cmin < 1.0 else 0.0
         return pin, gr, pout
 
+    def read_comp_monitor(self):
+        """Como read_comp_meter, para a aba Palco: (entrada, redução em dB, saída) desde a última leitura."""
+        cm = self.comp_mon
+        pin, cmin, pout = float(cm[0]), float(cm[1]), float(cm[2])
+        cm[0], cm[1], cm[2] = 0.0, 1.0, 0.0
+        gr = -20.0 * math.log10(cmin) if 0.0 < cmin < 1.0 else 0.0
+        return pin, gr, pout
+
     def set_comp_settings(self, values=None, **kw):
         """Muda o caráter do compressor da saída (limiar, razão, ataque, release, joelho, compensação).
         Valores fora da faixa são limitados; chaves desconhecidas são ignoradas. -> os ajustes atuais."""
@@ -276,7 +317,7 @@ class AudioEngine:
             self.synth = s
             self.instruments.start(self.fs, Ly.MAX_BLOCK)
             self._make_worship()
-            for chain in self.layer_chains + [self.master_chain]:
+            for chain in self.layer_chains + [self.master_chain] + list(self.bus_chains.values()):
                 chain.set_fs(self.fs)
         else:
             for t in self.tracks.values():
@@ -295,6 +336,7 @@ class AudioEngine:
         # EQ de pista (aba Equalizador): um por camada das teclas (depois dos efeitos e plugins) e o Master
         self.layer_eq = [ChannelEQ(self.fs) for _ in range(MAX_LAYERS)]
         self.master_eq = ChannelEQ(self.fs)
+        self.drums_eq = ChannelEQ(self.fs)          # EQ do canal Pads (bateria, sala e gravações)
         if hasattr(self, "instruments"):
             self.instruments.apply_fx()
             self.instruments.apply_pad_eq()
@@ -321,21 +363,29 @@ class AudioEngine:
             rec.feed(indata[:frames, rec.source:rec.source + 1])
         if indata is not None:
             n_in = indata.shape[1]
+            peak_inputs(indata, frames, self.in_peaks)
             for name in INPUT_TRACKS:
                 t = tracks[name]
-                ch = self.input_channel[name]
-                if t.D[Ly.T_ON] > 0.5 and ch < n_in:
-                    if name == self.rta_track:
-                        self._run_track_rta(t, indata, ch, frames, mix)
+                if t.D[Ly.T_ON] > 0.5:
+                    src, ch = self._source(name, indata, n_in, frames)
+                    if src is None:
+                        continue
+                    if name == self.rta_track or self.track_taps[name].on:
+                        self._run_track_rta(t, src, ch, frames, mix, name)
                     else:
-                        self._run_track(t, indata, ch, frames, mix)
+                        self._run_track(t, src, ch, frames, mix)
+            tt = self.tuner_track
+            if tt is not None:                          # com a trilha desligada também: só lê a entrada
+                src, ch = self._source(tt, indata, n_in, frames)
+                if src is not None:
+                    self.tuner_pos = _ring_write(self.tuner_ring, self.tuner_pos, src[:frames, ch])
             v = tracks["vocal"]
-            ch = self.input_channel["vocal"]
-            if v.running and ch < n_in:                 # microfone: cadeia de voz (dsp/vocal.py)
-                if self.rta_track == "vocal":
-                    self._run_vocal_rta(v, indata, ch, frames, mix)
-                else:
-                    v.process(indata, ch, frames, mix)
+            if v.running:                               # microfone: cadeia de voz (dsp/vocal.py)
+                src, ch = self._source("vocal", indata, n_in, frames)
+                if src is not None and self.rta_track == "vocal":
+                    self._run_vocal_rta(v, src, ch, frames, mix)
+                elif src is not None:
+                    v.process(src, ch, frames, mix)
         s = self.synth
         render_synth(self._synth_out, frames, self._ev, self._drain_events(), s.SD, s.VS, s.SST,
                      self.fs)
@@ -369,6 +419,9 @@ class AudioEngine:
         sf = inst.sf
         shim = self._shim_send
         shimmer = inst.shimmer_amount()
+        bus_pad, bus_drums = self.bus_buf["pad"], self.bus_buf["drums"]
+        bus_pad[:frames] = 0.0
+        bus_drums[:frames] = 0.0
         if sf is not None:
             sf.render(frames)
             to_chain = t.D[Ly.T_AMP] > 0.5 and t.D[Ly.T_ON] > 0.5
@@ -378,7 +431,8 @@ class AudioEngine:
                 tap[k] = 1.0 if (to_chain and k != syn and ((ch.slots and ch.active) or leq[k].active
                                                             or rta_layer == k)) else 0.0
             eq = self.pad_eq
-            pk = mix_soundfont(sf.buf, frames, mix, self._synth_out, shim, self._kbs, self._route, to_chain,
+            pk = mix_soundfont(sf.buf, frames, bus_pad, bus_drums, self._synth_out, shim, self._kbs, self._route,
+                               to_chain,
                                inst.keys_gain(), drums_g, pad_g, shimmer,
                                inst.pad_eq["shimmer"] / 100.0, eq.BQ, eq.Z, eq.P, tap, self._pad_tap)
             if rta == "pad":
@@ -416,9 +470,11 @@ class AudioEngine:
         d = self.drums
         send = self._drum_send
         send[:frames] = 0.0
-        render_drums(mix, send, frames, ev, nev, d.DV, d.DT, self.fs, drums_g, d.DS)
-        self.drumverb.process(send, frames, mix, 0.25 + inst.levels["drumverb"] / 127.0, 0.0)
-        self.sampler.render(mix, frames, drums_g)        # gravações nos pads: volume/mute dos pads
+        render_drums(bus_drums, send, frames, ev, nev, d.DV, d.DT, self.fs, drums_g, d.DS)
+        self.drumverb.process(send, frames, bus_drums, 0.25 + inst.levels["drumverb"] / 127.0, 0.0)
+        self.sampler.render(bus_drums, frames, drums_g)  # gravações nos pads: volume/mute dos pads
+        self._run_bus("pad", frames, mix, rta)          # canais Pad contínuo e Pads: EQ, plugins e medidores
+        self._run_bus("drums", frames, mix, rta)
         if t.D[Ly.T_ON] > 0.5:
             self._run_track(t, self._synth_out, 0, frames, mix)
         mc = self.master_chain
@@ -434,6 +490,10 @@ class AudioEngine:
         self._lim[3] = inst.levels.get("comp", 0) / 100.0
         write_output_lim(mix, frames, outdata, self.out_offset,
                          self._glide("master", 0.0 if self.muted else self.master), self._lim)
+        lim, cm = self._lim, self.comp_mon
+        cm[0] = max(cm[0], lim[18])
+        cm[1] = min(cm[1], lim[19])
+        cm[2] = max(cm[2], lim[20])
         if rec.active and rec.source == "out":
             rec.feed(outdata[:frames, self.out_offset:self.out_offset + 2])
         m = self.metronome
@@ -442,6 +502,72 @@ class AudioEngine:
             if off + 2 <= outdata.shape[1] and not (self.muted and self.click_offset == -1):
                 outdata[:frames, off] += m.buf[:frames]
                 outdata[:frames, off + 1] += m.buf[:frames]
+
+    def _source(self, name, indata, n_in, frames):
+        """(buffer, canal) de onde a trilha `name` lê a placa, ou (None, -1) se o canal não existe na entrada
+        aberta. Placa de uma entrada só (Guitar Link e parecidas): toda trilha lê a entrada 1. Canal "1+2"
+        (INPUT_SUM): a média das entradas 1 e 2."""
+        ch = self.input_channel[name]
+        if ch == INPUT_SUM:
+            if n_in >= 2:
+                sum_inputs(indata, frames, self._in_sum)
+                return self._in_sum, 0
+            ch = 0
+        if ch < n_in:
+            return indata, ch
+        if n_in == 1:
+            return indata, 0
+        return None, -1
+
+    def effective_channel(self, name):
+        """O que a trilha `name` está ouvindo com a placa aberta agora: (texto curto, ok)."""
+        ch = self.input_channel[name]
+        n = self.n_in
+        if n <= 0:
+            return "sem entrada", False
+        if ch == INPUT_SUM:
+            return ("entradas 1+2", True) if n >= 2 else ("entrada 1 (a placa tem uma só)", True)
+        if ch < n:
+            return f"entrada {ch + 1}", True
+        if n == 1:
+            return "entrada 1 (a placa tem uma só)", True
+        return f"entrada {ch + 1} não existe nesta placa", False
+
+    def _run_bus(self, b, frames, mix, rta):
+        """Canal Pad contínuo ou Pads: medidor de entrada, EQ (Pads), plugins e medidor de saída; soma na mixagem."""
+        buf = self.bus_buf[b]
+        pk = self.bus_peaks[b]
+        p = peak_stereo(buf, frames)
+        if p > pk[0]:
+            pk[0] = p
+        if b == "drums":
+            if rta == "drums":
+                self.rta_pos_in = self._ring_stereo(self.rta_in, self.rta_pos_in, buf, frames)
+            if self.drums_eq.active:
+                self.drums_eq.process(buf, frames)
+        chain = self.bus_chains[b]
+        if chain.slots and chain.active:
+            chain.process(buf, frames)
+        if rta == "drums" and b == "drums":
+            self.rta_pos_out = self._ring_stereo(self.rta_out, self.rta_pos_out, buf, frames)
+        p = add_stereo(mix, buf, frames)
+        if p > pk[1]:
+            pk[1] = p
+
+    def read_bus_meters(self):
+        """{"pad": (entrada, saída), "drums": (entrada, saída)}: picos desde a última leitura, e zera."""
+        out = {}
+        for b, pk in self.bus_peaks.items():
+            out[b] = (float(pk[0]), float(pk[1]))
+            pk[0] = pk[1] = 0.0
+        return out
+
+    def read_input_meters(self):
+        """Pico de cada entrada da placa aberta desde a última leitura (lista com n_in valores), e zera."""
+        n = min(self.n_in, MAX_IN_METERS)
+        out = [float(x) for x in self.in_peaks[:n]]
+        self.in_peaks[:] = 0.0
+        return out
 
     def _layer_eq(self, k, kb, frames, rta_layer):
         """EQ da camada k no buffer estéreo dela (com o RTA da aba Equalizador, se ela estiver escolhida)."""
@@ -472,8 +598,9 @@ class AudioEngine:
         self._gains[key] = g
         return g
 
-    def _run_track_rta(self, t, indata, ch, frames, mix):
-        """Como _run_track, guardando entrada e saída da trilha para o analisador."""
+    def _run_track_rta(self, t, indata, ch, frames, mix, name):
+        """Como _run_track, guardando entrada e saída da trilha para quem está olhando: a aba Equalizador (rta_track)
+        e o analisador da própria trilha."""
         tm = self._rta_mix
         tm[:frames] = 0.0
         self._run_track(t, indata, ch, frames, tm)
@@ -481,8 +608,20 @@ class AudioEngine:
         tmp = self._rta_tmp[:frames]
         np.add(tm[:frames, 0], tm[:frames, 1], out=tmp)
         tmp *= 0.5
-        self.rta_pos_out = _ring_write(self.rta_out, self.rta_pos_out, tmp)
-        self.rta_pos_in = _ring_write(self.rta_in, self.rta_pos_in, indata[:frames, ch])
+        src = indata[:frames, ch]
+        if name == self.rta_track:
+            self.rta_pos_out = _ring_write(self.rta_out, self.rta_pos_out, tmp)
+            self.rta_pos_in = _ring_write(self.rta_in, self.rta_pos_in, src)
+        tap = self.track_taps[name]
+        if tap.on:
+            tap.pos_out = _ring_write(tap.out, tap.pos_out, tmp)
+            tap.pos_in = _ring_write(tap.inp, tap.pos_in, src)
+
+    def tuner_read(self, n):
+        """As últimas n amostras da entrada do afinador."""
+        ring, pos = self.tuner_ring, self.tuner_pos
+        n = min(n, len(ring))
+        return ring[pos - n:pos].copy() if pos >= n else np.concatenate((ring[pos - n:], ring[:pos]))
 
     def _run_vocal_rta(self, v, indata, ch, frames, mix):
         tm = self._rta_mix
@@ -497,7 +636,7 @@ class AudioEngine:
 
     def vocal_channel_ok(self):
         """O canal escolhido para o microfone existe na entrada aberta agora?"""
-        return self.n_in > 0 and self.input_channel.get("vocal", 0) < self.n_in
+        return self.effective_channel("vocal")[1]
 
     @staticmethod
     def _run_track(t, src, ch, frames, mix):

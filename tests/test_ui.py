@@ -86,7 +86,7 @@ def test_top_nav_switches_pages_and_preset_box(win, app):
         assert win.tabs.currentIndex() == i
         assert win.topbar.preset_stack.currentIndex() == i
         assert [x.isChecked() for x in win.topbar.nav] == [j == i for j in range(len(win.topbar.nav))]
-    assert [b.text() for b in win.topbar.nav] == ["Guitarra", "Baixo", "Pad/Piano", "Vocal"]
+    assert [b.text().strip() for b in win.topbar.nav] == ["Guitarra", "Baixo", "Pad/Piano", "Vocal", "Palco"]
 
 
 class FakeStream:
@@ -1688,7 +1688,7 @@ def test_vocal_meters_and_warnings(win, app):
     v.set_param("comp", "amount", 90)
     v.render(np.full(4800, 1.0))                         # entrada cortada e compressor trabalhando
     page.update_meters()
-    assert page._clip_lit and page.comp_gr.shown > 3
+    assert page.clip.lit and page.comp_gr.shown > 3
     win._tick()                                          # o timer da janela passa a trilha Vocal para a mesa
     assert "vocal" in [a for (k, a), *_ in win.dock.strips]
     assert page.warn_label.text() == ""                   # áudio desligado: nada para avisar

@@ -95,6 +95,10 @@ def selftest(out_path):
             e._render(None, out, 256)
             peak = max(peak, float(np.abs(out).max()))
         lines.append(f"pico do som: {peak:.3f}")
+        # canais Pad contínuo e Pads (aba Palco): o som passa por eles antes do Master
+        bus = e.read_bus_meters()
+        lines.append(f"canais Pad contínuo/Pads: {'ok' if bus['drums'][1] > 0.01 else 'NÃO'} · "
+                     f"pads {bus['drums'][1]:.3f} · pad contínuo {bus['pad'][1]:.4f}")
         # trilha Vocal: microfone simulado (canal do vocal) passando pela cadeia de voz (dsp/vocal.py)
         from .vocal_presets import DEFAULT_VOCAL_PRESET, VOCAL_FACTORY
         voc = e.tracks["vocal"]
@@ -119,6 +123,19 @@ def selftest(out_path):
         tune_ok = bool(sung) and sung["note"] == "A3"
         lines.append(f"autotune e harmonia: {'ok' if tune_ok else 'NÃO'} · nota {sung['note'] if sung else 'nenhuma'}")
         vocal_ok = vocal_ok and tune_ok
+        # afinador: uma corda simulada na entrada da guitarra chega ao detector pelo anel do motor
+        from .dsp import tuner
+        e.tuner_track = "guitar"
+        ch = e.input_channel["guitar"]
+        cord = np.zeros((256, ch + 1), np.float32)
+        for b in range(int(tuner.ANALYSIS_S * e.fs / 256) + 2):
+            cord[:, ch] = 0.2 * np.sin(2 * np.pi * tuner.hz_of(40) * (np.arange(256) + b * 256) / e.fs)
+            e._render(cord, out, 256)
+        heard = tuner.detect(e.tuner_read(int(tuner.ANALYSIS_S * e.fs)), e.fs)
+        e.tuner_track = None
+        tuner_ok = abs(heard - tuner.hz_of(40)) < 0.2
+        lines.append(f"afinador: {'ok' if tuner_ok else 'NÃO'} · {heard:.1f} Hz")
+        vocal_ok = vocal_ok and tuner_ok
         from .ui.widgets import PHOTO_DIR
         lines.append(f"fotos dos timbres: {len(os.listdir(PHOTO_DIR))}")
         ok = peak > 0.01 and np.isfinite(out).all() and inst.sf is not None and vocal_ok
