@@ -1104,6 +1104,14 @@ class Instruments:
         self.cont_key = key
         self._sync_vocal_key()
 
+    def toggle_cont_pad(self, key):
+        """Botão do tom (tela ou controlador): toca o pad nesse tom; o tom que já está tocando para, com fade."""
+        if key == self.cont_key:
+            self.stop_cont_pad()
+        else:
+            self.start_cont_pad(key)
+        self.on_change()
+
     def stop_cont_pad(self, immediate=False):
         for ch, st in list(self._cp.items()):
             st[1] = 0.0

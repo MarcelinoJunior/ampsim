@@ -36,7 +36,7 @@ from .icons import icon
 from .pad_piano import CONT_SHORT, FLATS, cont_key_style
 from .recorder import pad_label
 from .theme import ACCENT, C
-from .widgets import KNOB_SIZES, Knob, Meter, ToggleSwitch
+from .widgets import KNOB_SIZES, Knob, MapButton, Meter, ToggleSwitch
 
 INSTRUMENTS = (("guitar", "Guitarra"), ("bass", "Baixo"))
 # pedais da trilha na linha de liga/desliga (na ordem do som), com o nome curto
@@ -155,15 +155,17 @@ class ContPadBox(QWidget):
         grid.setHorizontalSpacing(3)
         grid.setVerticalSpacing(4)
         self.buttons = {}
+        from .ctl_map_ui import install_cont
         for k, key in enumerate(KEY_NAMES):
             sharp = "#" in key
-            b = QPushButton(f"{key}\n{FLATS[key]}" if sharp else key)
+            b = MapButton(f"{key}\n{FLATS[key]}" if sharp else key)
             b.setFixedSize(34, 30) if sharp else b.setFixedSize(34, 38)
             b.setFocusPolicy(Qt.NoFocus)
             b.setProperty("sharp", sharp)
             b.setToolTip(f"Pad contínuo em {key}" + (f" / {FLATS[key]}" if sharp else "") +
-                         "\nClique de novo para parar")
+                         "\nClique de novo para parar · botão direito: mapear no controlador, timbre e EQ")
             b.pressed.connect(lambda key=key: self._key(key))
+            install_cont(win, f"cont/key/{key}", b)
             self.buttons[key] = b
             natural = sum(1 for x in KEY_NAMES[:k] if "#" not in x)
             if sharp:
@@ -191,11 +193,7 @@ class ContPadBox(QWidget):
         lay.addLayout(row)
 
     def _key(self, key):
-        if key == self.inst.cont_key:
-            self.inst.stop_cont_pad()
-        else:
-            self.inst.start_cont_pad(key)
-        self.inst.on_change()
+        self.inst.toggle_cont_pad(key)
 
     def _sound(self, name):
         self.inst.set_cont_sound(name)

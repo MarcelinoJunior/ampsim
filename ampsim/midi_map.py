@@ -10,6 +10,8 @@ Cada controle mapeável tem um identificador estável (o mesmo da propriedade Qt
     "fx/<cadeia>/<n>/param:<nome>"    parâmetro interno do plugin (nome do parâmetro no plugin)
     "out/comp/<ajuste>"              caráter do compressor da saída (janela "Compressor da saída":
                                      threshold, ratio, attack, release, knee, makeup e auto)
+    "cont/key/<tom>"                 botão do tom no pad contínuo (C, C#…): toca, e o mesmo tom de novo para
+    "cont/sound/<timbre>"            botão do timbre do pad contínuo (instruments.CONT_PAD_SOUNDS)
 
 Os mapeamentos ficam em Instruments.ctl_map: {id: {"key": [tipo, canal, nº], "label": texto,
 "plugin": "vst3:Nome.vst3" (só fx), "param": nome (só parâmetro)}}. Vão na sessão e no perfil de cada
@@ -33,7 +35,7 @@ TRACK_NAMES = {"guitar": "Guitarra", "bass": "Baixo", "vocal": "Vocal"}
 CHAINS = ("L1", "L2", "L3", "L4", "master", "guitar", "bass", "vocal")
 CHAIN_NAMES = {"L1": "Layer 1", "L2": "Layer 2", "L3": "Layer 3", "L4": "Layer 4", "master": "Master",
                "guitar": "Guitarra", "bass": "Baixo", "vocal": "Vocal"}
-GROUPS = ("Pad/Piano", "Guitarra", "Baixo", "Vocal", "Saída", "Plugins")
+GROUPS = ("Pad/Piano", "Pad contínuo", "Guitarra", "Baixo", "Vocal", "Saída", "Plugins")
 KINDS = ("cc", "note", "pc")
 # controles das trilhas que não são mapeáveis: o modelo do amp é o seletor (amp/captura/plugin), arquivos
 SKIP = {("amp", "model")}
@@ -76,6 +78,8 @@ def target_info(tid):
         return None
     if tid.startswith("out/"):
         return _out_info(tid)
+    if tid.startswith("cont/"):
+        return _cont_info(tid)
     if tid.startswith("fx/"):
         parts = tid.split("/", 3)
         if len(parts) != 4 or parts[1] not in CHAINS or not parts[2].isdigit() or not 1 <= int(parts[2]) <= 4:
@@ -118,6 +122,27 @@ def target_info(tid):
     if p is None:
         return None
     return dict(base, kind="choice" if p.is_choice else "knob", param=p, label=f"{tname} › {eff.title} › {p.label}")
+
+
+def cont_targets():
+    """Todos os botões mapeáveis do pad contínuo: os 12 tons e os timbres."""
+    from .instruments import CONT_PAD_SOUNDS, KEY_NAMES
+    return [f"cont/key/{k}" for k in KEY_NAMES] + [f"cont/sound/{s}" for s in CONT_PAD_SOUNDS]
+
+
+def _cont_info(tid):
+    """Botões do pad contínuo: "cont/key/C#" (tom) e "cont/sound/Pad Halo" (timbre)."""
+    from .instruments import CONT_PAD_SOUNDS, KEY_NAMES
+    parts = tid.split("/")
+    if len(parts) != 3:
+        return None
+    what, name = parts[1], parts[2]
+    base = dict(group="Pad contínuo", kind="button", param=None, track=None, effect="cont", key=name, what=what)
+    if what == "key" and name in KEY_NAMES:
+        return dict(base, label=f"Pad contínuo › Tom {name}")
+    if what == "sound" and name in CONT_PAD_SOUNDS:
+        return dict(base, label=f"Pad contínuo › Timbre {name.replace('Pad ', '')}")
+    return None
 
 
 def _out_info(tid):
@@ -356,6 +381,13 @@ class ControlMap:
             return False
         if info["group"] == "Plugins":
             return self._apply_fx(info, entry or {}, kind, value)
+        if info["group"] == "Pad contínuo":          # o mesmo caminho do clique na tela
+            inst = self.engine.instruments
+            if info["what"] == "key":
+                inst.toggle_cont_pad(info["key"])
+            elif inst.cont_sound != info["key"]:        # o timbre que já está valendo não corta o pad
+                inst.set_cont_sound(info["key"])
+            return True
         if info["group"] == "Saída":
             e = self.engine
             if not hasattr(e, "set_comp_settings"):

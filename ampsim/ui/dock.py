@@ -21,7 +21,7 @@ from .midi_learn import key_text
 from .recorder import pad_label
 from .theme import C
 from .deskfader import DeskFader, level_from_gr, level_from_peak
-from .widgets import Meter, ToggleSwitch
+from .widgets import MapButton, Meter, ToggleSwitch
 
 TABS = (("Pads", "pads"), ("Faders / Pads", "mixer"), ("MIDI / Controlador", "midi"), ("Configurações", "gear"),
         ("Equalizador", "eq"))
@@ -296,14 +296,16 @@ class BottomDock(QFrame):
         grid = QGridLayout()
         grid.setSpacing(4)
         self.cont_tiles = []
+        from .ctl_map_ui import install_cont
         for i, name in enumerate(CONT_PAD_SOUNDS):
-            b = QPushButton(f"Pad {i + 1}\n{name.replace('Pad ', '')}")
+            b = MapButton(f"Pad {i + 1}\n{name.replace('Pad ', '')}")
             b.setObjectName("tile")
             b.setCheckable(True)
             b.setFocusPolicy(Qt.NoFocus)
             _grow_tile(b, 84, 34)
             b.setToolTip(f"Timbre do pad contínuo: {name}")
             b.clicked.connect(lambda _, n=name: self._cont_sound(n))
+            install_cont(self.win, f"cont/sound/{name}", b)
             self.cont_tiles.append(b)
             grid.addWidget(b, i // 5, i % 5)
         col.addLayout(grid)
@@ -881,7 +883,7 @@ class BottomDock(QFrame):
             it = QTreeWidgetItem(["Nenhum ainda: botão direito num knob, LED ou chave", ""])
             it.setFlags(Qt.NoItemFlags)
             t.addTopLevelItem(it)
-            it2 = QTreeWidgetItem(["de Guitarra, Baixo, Vocal ou plugins.", ""])
+            it2 = QTreeWidgetItem(["ou num botão do pad contínuo.", ""])
             it2.setFlags(Qt.NoItemFlags)
             t.addTopLevelItem(it2)
         t.expandAll()
@@ -955,8 +957,8 @@ class BottomDock(QFrame):
         box.setIcon(QMessageBox.Warning)
         box.setWindowTitle("Resetar mapeamento MIDI")
         box.setText(f"Apagar todo o mapeamento de “{name}”?")
-        box.setInformativeText("Saem os pads, knobs e botões deste controlador e os controles mapeados nas abas "
-                               "Guitarra, Baixo, Vocal e nos plugins. O que cada botão e knob faz (as funções "
+        box.setInformativeText("Saem os pads, knobs e botões deste controlador e os controles mapeados no pad "
+                               "contínuo, nas abas Guitarra, Baixo, Vocal e nos plugins. O que cada botão e knob faz (as funções "
                                "escolhidas nas listas) continua. Os outros controladores não mudam.")
         map_now = box.addButton("Resetar e mapear agora", QMessageBox.AcceptRole)
         only = box.addButton("Só resetar", QMessageBox.DestructiveRole)

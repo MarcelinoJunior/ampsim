@@ -12,6 +12,12 @@ não tem certificado pago). Depois de instalado, o AmpSim se atualiza sozinho.
 
 > 🐧📱 **Em breve:** versão para **Linux** e para **smartphone**.
 
+### ✨ Novidades da versão 1.9.3
+
+- 🎹 **Pad contínuo no controlador MIDI**: cada **tom** (C, C#, D…) e cada **timbre** do pad contínuo pode ir num botão ou
+  pad do seu controlador. **Botão direito** no tom ou no timbre → **Mapear controle físico…** e aperte o botão. Vale na
+  Pad/Piano, no Palco e na barra de baixo; o botão mapeado ganha um ponto verde.
+
 ### ✨ Novidades da versão 1.9.2
 
 - 🔌 **Desativado** nos canais da Guitarra, do Baixo e do Vocal (**⚙ Áudio**): numa placa de uma entrada só, escolha
@@ -617,7 +623,10 @@ Tudo o que vem de fora é conferido antes de entrar:
    Mapeamentos** aparecem todos, por aba, com remover. Plugin mapeado que saiu da cadeia: o
    mapeamento fica inativo até ele voltar. O microfone só liga por um toque no controle mapeado,
    nunca sozinho ao abrir sessão ou preset.
-5. **Uma tecla faz outra coisa?** (ex.: trocar o timbre em vez de tocar): olhe o **Monitor** da aba: ele diz
+5. **Pad contínuo**: botão direito num **tom** (C, C#, D…) ou num **timbre** → **Mapear controle físico…**. O botão toca
+   o pad naquele tom, e o mesmo botão de novo para, com fade; apertar outro tom troca sem parar. No mesmo menu dá para
+   mapear **um botão só para parar o pad**. Os mapeados aparecem com um ponto verde e em **Mapeamentos**.
+6. **Uma tecla faz outra coisa?** (ex.: trocar o timbre em vez de tocar): olhe o **Monitor** da aba: ele diz
    o que aquela nota faz. Para tirar, remova em **Mapeamentos**; para recomeçar do zero, use **Resetar
    mapeamento** (só o controlador atual; as funções escolhidas nas listas continuam).
 

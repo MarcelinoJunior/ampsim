@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 
 from .. import midi_map as MM
 from ..audio import vst
-from ..instruments import note_name
+from ..instruments import CONT_PAD_SOUNDS, note_name
 from .midi_learn import MidiLearnDialog, key_text
 from .theme import C
 
@@ -208,9 +208,41 @@ def mappable_widgets(win):
     return out
 
 
+def cont_widgets(win):
+    """[(id, widget)] dos botões do pad contínuo: os tons na Pad/Piano e no Palco, e os timbres na Pad/Piano e na
+    barra de baixo (o mesmo id em mais de um lugar)."""
+    out = []
+    pv, palco, dock = (getattr(win, n, None) for n in ("pad_view", "palco", "dock"))
+    for buttons in (getattr(pv, "cont_buttons", None), getattr(getattr(palco, "cont", None), "buttons", None)):
+        out += [(f"cont/key/{key}", b) for key, b in (buttons or {}).items()]
+    for buttons in (getattr(pv, "cont_sound_buttons", None), getattr(dock, "cont_tiles", None)):
+        if buttons is not None:
+            pairs = buttons.items() if isinstance(buttons, dict) else zip(CONT_PAD_SOUNDS, buttons)
+            out += [(f"cont/sound/{name}", b) for name, b in pairs]
+    return out
+
+
+def cont_popup(win, tid, w, pos):
+    """Botão direito num tom ou timbre do pad contínuo: mapear este botão, mapear o Parar, timbre e EQ."""
+    m = menu(win, tid, w)
+    m.addSeparator()
+    win.pad_view.add_cont_items(m)
+    m.exec(w.mapToGlobal(pos))
+    win.refresh_sounds()
+
+
+def install_cont(win, tid, w):
+    """Dá o id do pad contínuo ao botão e o menu do botão direito dele."""
+    w.setProperty("ctrl_id", tid)
+    w.setContextMenuPolicy(Qt.CustomContextMenu)
+    w.customContextMenuRequested.connect(lambda pos, w=w: cont_popup(win, tid, w, pos))
+    return w
+
+
 def all_mappable_widgets(win):
-    """[(id, widget)] incluindo os controles repetidos nas janelas FX da mesa (o mesmo id da aba)."""
-    out = list(mappable_widgets(win).items())
+    """[(id, widget)] incluindo os controles repetidos nas janelas FX da mesa (o mesmo id da aba) e os botões do pad
+    contínuo."""
+    out = list(mappable_widgets(win).items()) + cont_widgets(win)
     seen = {id(w) for _, w in out}
     effect_windows = getattr(win, "effect_windows", None)
     for dlg in (effect_windows() if effect_windows else ()):
@@ -248,8 +280,8 @@ def sync_widgets(win, tids):
     pages = set()
     for tid in tids:
         info = MM.target_info(tid)
-        if info is None or info["group"] in ("Plugins", "Saída"):
-            continue                    # (a janela do compressor confere sozinha a cada 0,3 s)
+        if info is None or info["group"] in ("Plugins", "Saída", "Pad contínuo"):
+            continue                    # (o compressor confere sozinho a cada 0,3 s; o pad avisa por on_change)
         track, effect, key = info["track"], info["effect"], info["key"]
         page = win.pages.get(track)
         if page is None:

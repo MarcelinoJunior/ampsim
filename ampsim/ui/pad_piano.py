@@ -21,7 +21,7 @@ from .funcs import func_param, func_value, set_func
 from .icons import icon
 from .midi_learn import Mapped, MidiLearnDialog, key_text
 from .theme import ACCENT, C
-from .widgets import ArtTile, Knob, PianoWidget, ToggleSwitch
+from .widgets import ArtTile, Knob, MapButton, PianoWidget, ToggleSwitch
 
 SPLIT_NOTES = list(range(36, 73))
 CONT_SHORT = {"Cordas Lentas": "Cordas", "Pad Orquestra": "Orquestra", "Coral": "Coral"}
@@ -507,6 +507,7 @@ class PadPianoView(QWidget):
         head.addWidget(self.cont_title, 1)
         lay.addLayout(head)
         # os 12 tons como um teclado: naturais embaixo, sustenidos/bemóis em cima, entre eles
+        from .ctl_map_ui import install_cont
         grid = QGridLayout()
         grid.setHorizontalSpacing(4)
         grid.setVerticalSpacing(5)
@@ -515,18 +516,17 @@ class PadPianoView(QWidget):
             sharp = "#" in key
             if sharp:
                 flat = FLATS[key]
-                b = QPushButton(f"{key}\n{flat}")
+                b = MapButton(f"{key}\n{flat}")
                 b.setFixedSize(40, 34)
             else:
-                b = QPushButton(key)
+                b = MapButton(key)
                 b.setFixedSize(40, 44)
             b.setFocusPolicy(Qt.NoFocus)
             b.setProperty("sharp", sharp)
             b.setToolTip(f"Pad contínuo em {key}" + (f" / {FLATS[key]}" if sharp else "") +
-                         "\nClique de novo para parar · botão direito: timbre e EQ")
+                         "\nClique de novo para parar · botão direito: mapear no controlador, timbre e EQ")
             b.pressed.connect(lambda key=key: self._cont_key(key))
-            b.setContextMenuPolicy(Qt.CustomContextMenu)
-            b.customContextMenuRequested.connect(lambda *_: self._cont_menu())
+            install_cont(self.win, f"cont/key/{key}", b)
             self.cont_buttons[key] = b
             natural_index = sum(1 for x in KEY_NAMES[:k] if "#" not in x)
             if sharp:                          # fica entre a natural anterior e a seguinte
@@ -552,13 +552,14 @@ class PadPianoView(QWidget):
         sounds.setVerticalSpacing(4)
         self.cont_sound_buttons = {}
         for i, name in enumerate(CONT_PAD_SOUNDS):
-            b = QPushButton(CONT_SHORT.get(name, name.replace("Pad ", "")))
+            b = MapButton(CONT_SHORT.get(name, name.replace("Pad ", "")))
             b.setObjectName("chip")
             b.setCheckable(True)
             b.setFocusPolicy(Qt.NoFocus)
             b.setFixedHeight(22)
             b.setToolTip(f"Timbre do pad contínuo: {name}")
             b.clicked.connect(lambda *_, n=name: self._cont_sound(n))
+            install_cont(self.win, f"cont/sound/{name}", b)
             self.cont_sound_buttons[name] = b
             sounds.addWidget(b, i // 5, i % 5)
         lay.addLayout(sounds)
@@ -569,11 +570,7 @@ class PadPianoView(QWidget):
         self.win.refresh_sounds()
 
     def _cont_key(self, key):
-        if key == self.inst.cont_key:
-            self.inst.stop_cont_pad()
-        else:
-            self.inst.start_cont_pad(key)
-        self.inst.on_change()
+        self.inst.toggle_cont_pad(key)
 
     # ------------------------------------------------------------------ painel direito
     def _build_side(self):
@@ -967,6 +964,19 @@ class PadPianoView(QWidget):
                 a.setChecked(self.inst.pad_keys[j] == key)
                 a.triggered.connect(lambda _, key=key: self.inst.set_pad_key(j, key))
             menu.addSeparator()
+        self.add_cont_items(menu, stop=False)
+        menu.exec(self.cursor().pos())
+        self.refresh()
+
+    def add_cont_items(self, menu, stop=True):
+        """O que vale para o pad contínuo inteiro: mapear o Parar, EQ e ambiente e o timbre."""
+        if stop:
+            func = "Parar pad contínuo"
+            cur = self.inst.free_map.get(func)
+            menu.addAction(f"Mapear um botão só para parar o pad…   (atual: {key_text(cur)})",
+                           lambda: self.learn(func))
+            if cur:
+                menu.addAction(f"Remover o mapeamento do Parar ({key_text(cur)})", lambda: self.unmap(func))
         menu.addAction("Equalizador e ambiente do pad contínuo…", self.open_pad_eq)
         sub = menu.addMenu("Timbre do pad contínuo")
         for name in CONT_PAD_SOUNDS:
@@ -974,8 +984,6 @@ class PadPianoView(QWidget):
             a.setCheckable(True)
             a.setChecked(self.inst.cont_sound == name)
             a.triggered.connect(lambda _, n=name: self.inst.set_cont_sound(n))
-        menu.exec(self.cursor().pos())
-        self.refresh()
 
     def _context(self, kind, i, pos):
         """Botão direito no instrumento desenhado."""

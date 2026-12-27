@@ -7,7 +7,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient,
 )
-from PySide6.QtWidgets import QAbstractButton, QSizePolicy, QWidget
+from PySide6.QtWidgets import QAbstractButton, QPushButton, QSizePolicy, QWidget
 
 from .theme import ACCENT, C
 
@@ -54,6 +54,23 @@ KNOB_SIZES = {
     "analog": (58, 71, 15.0, 22, 40, 54),     # small com espaço para a escala 0-10 em volta (canal da trilha)
     "strip": (32, 48, 10.0, 12, 22, 33),      # dois lado a lado numa faixa da mesa (aba Palco)
 }
+
+
+class MapButton(QPushButton):
+    """Botão que dá para mapear no controlador MIDI: ponto verde no canto quando está mapeado (ui/ctl_map_ui.py)."""
+
+    def __init__(self, text=""):
+        super().__init__(text)
+        self.midi_tag = ""
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self.midi_tag:
+            qp = QPainter(self)
+            qp.setRenderHint(QPainter.Antialiasing)
+            qp.setPen(Qt.NoPen)
+            qp.setBrush(QColor(C["green"]))
+            qp.drawEllipse(QPointF(self.width() - 6.5, 6.5), 3, 3)
 
 
 class Knob(QWidget):
